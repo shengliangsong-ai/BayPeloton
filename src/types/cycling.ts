@@ -122,6 +122,7 @@ export interface OwnerProfile {
   paceGroup: PaceGroup;
   bike: string;
   publicAppUrl: string;
+  githubRepoUrl?: string;
   groupName: string;
   bio: string;
   updatedAt: string;
@@ -135,6 +136,17 @@ export interface TeammateEventPreview {
   distanceMi: number;
   elevationGainFt: number;
   youtubeUrl?: string;
+}
+
+export interface TeammateRoutePreview {
+  id: string;
+  name: string;
+  region: BayAreaRegion;
+  meetupSpot: string;
+  distanceMi: number;
+  elevationGainFt: number;
+  estimatedDurationMin: number;
+  difficulty: CyclingRoute['difficulty'];
 }
 
 export interface TeammateNode {
@@ -156,6 +168,7 @@ export interface TeammateNode {
     totalCompletedEvents: number;
   };
   recentEvents?: TeammateEventPreview[];
+  routes?: TeammateRoutePreview[];
 }
 
 export interface TeamFeedPayload {
@@ -168,6 +181,7 @@ export interface TeamFeedPayload {
     totalRiders: number;
   };
   recentEvents: TeammateEventPreview[];
+  routes?: TeammateRoutePreview[];
   generatedAt: string;
 }
 

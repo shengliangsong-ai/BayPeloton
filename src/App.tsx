@@ -1,14 +1,17 @@
 import {APIProvider} from '@vis.gl/react-google-maps';
 import {
   Activity,
+  BookOpen,
   Calendar,
   Compass,
+  GitFork,
   Lock,
   Trophy,
   Unlock,
   Users,
 } from 'lucide-react';
 import {useCallback, useEffect, useState} from 'react';
+import {ArchitectureModal} from './components/ArchitectureModal';
 import {DashboardView} from './components/DashboardView';
 import {EventDetailModal} from './components/EventDetailModal';
 import {EventsArchiveView} from './components/EventsArchiveView';
@@ -52,6 +55,7 @@ export default function App() {
     authenticated: false,
   });
   const [showOwnerModal, setShowOwnerModal] = useState(false);
+  const [showArchitectureModal, setShowArchitectureModal] = useState(false);
 
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
   const [isSyncingOutbox, setIsSyncingOutbox] = useState(false);
@@ -362,6 +366,29 @@ export default function App() {
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
+                onClick={() => setShowArchitectureModal(true)}
+                title="Architecture Document & GitHub Fork Guide"
+                className="min-h-[38px] rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <BookOpen className="w-3.5 h-3.5 text-amber-600" />
+                <span className="hidden lg:inline">Architecture</span>
+              </button>
+
+              {ownerProfile?.githubRepoUrl && (
+                <a
+                  href={ownerProfile.githubRepoUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="Open GitHub Repository"
+                  className="hidden sm:inline-flex min-h-[38px] rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors items-center gap-1.5 whitespace-nowrap shrink-0"
+                >
+                  <GitFork className="w-3.5 h-3.5" />
+                  <span className="hidden lg:inline">GitHub</span>
+                </a>
+              )}
+
+              <button
+                type="button"
                 onClick={handleOwnerButtonClick}
                 title={
                   ownerAuth.authenticated
@@ -435,6 +462,7 @@ export default function App() {
                   routes={routes}
                   riders={riders}
                   initialRouteId={selectedRouteId}
+                  isOwner={ownerAuth.authenticated}
                   onRouteCreated={handleRouteCreated}
                   onEventSaved={handleEventSaved}
                   onShareRoute={(r) => void handleShareRoute(r)}
@@ -446,6 +474,7 @@ export default function App() {
               {activeTab === 'events' && (
                 <EventsArchiveView
                   events={events}
+                  isOwner={ownerAuth.authenticated}
                   onOpenEvent={(ev) => setSelectedEvent(ev)}
                   onEventImported={(ev) => {
                     setEvents((prev) => [ev, ...prev.filter((p) => p.id !== ev.id)]);
@@ -458,6 +487,7 @@ export default function App() {
               {activeTab === 'leaderboard' && (
                 <LeaderboardView
                   riders={riders}
+                  isOwner={ownerAuth.authenticated}
                   onRiderAdded={handleRiderAdded}
                   onRequireOwnerAuth={() => setShowOwnerModal(true)}
                 />
@@ -472,6 +502,12 @@ export default function App() {
                   onRequireOwnerAuth={() => setShowOwnerModal(true)}
                   onProfileUpdated={(updated) => setOwnerProfile(updated)}
                   onTeammatesChanged={(next) => setTeammates(next)}
+                  onRouteCloned={(cloned) => {
+                    setRoutes((prev) => [cloned, ...prev.filter((r) => r.id !== cloned.id)]);
+                    setShareToast(`Cloned route: ${cloned.name}`);
+                    window.setTimeout(() => setShareToast(null), 3200);
+                  }}
+                  onOpenArchitecture={() => setShowArchitectureModal(true)}
                 />
               )}
             </>
@@ -480,13 +516,40 @@ export default function App() {
 
         {/* Quiet Footer */}
         <footer className="hidden md:block border-t border-slate-200 bg-white mt-12">
-          <div className="mx-auto max-w-7xl px-6 lg:px-8 py-6 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500">
+          <div className="mx-auto max-w-7xl px-6 lg:px-8 py-5 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500">
             <span>
-              {ownerProfile?.ownerName ?? 'Bay Peloton'} · {ownerProfile?.groupName ?? 'Saturday Morning Bay Area Cycling Club'}
+              {ownerProfile?.ownerName ?? 'Bay Peloton'} · {ownerProfile?.groupName ?? 'Saturday Bay Area Cycling Club'}
             </span>
-            <span>
-              100% Offline PWA + IndexedDB Outbox · Owner-Locked JSON · Federated <code className="font-mono">/api/team/feed</code>
-            </span>
+            <div className="flex items-center gap-4">
+              <button
+                type="button"
+                onClick={() => setShowArchitectureModal(true)}
+                className="hover:text-slate-900 underline"
+              >
+                Architecture &amp; Fork Guide
+              </button>
+              {ownerProfile?.githubRepoUrl ? (
+                <a
+                  href={ownerProfile.githubRepoUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="hover:text-slate-900 underline inline-flex items-center gap-1"
+                >
+                  GitHub Repo
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setShowArchitectureModal(true)}
+                  className="hover:text-slate-900 underline"
+                >
+                  Link GitHub Repo
+                </button>
+              )}
+              <span>
+                Offline PWA · {teammates.length + 1} Team {teammates.length === 0 ? 'App' : 'Apps'}
+              </span>
+            </div>
           </div>
         </footer>
 
@@ -551,6 +614,15 @@ export default function App() {
                 window.setTimeout(() => setShareToast(null), 2800);
               }
             }}
+          />
+        )}
+
+        {/* Architecture & GitHub Fork Guide Modal */}
+        {showArchitectureModal && (
+          <ArchitectureModal
+            ownerProfile={ownerProfile}
+            onClose={() => setShowArchitectureModal(false)}
+            onOpenTeamSettings={() => setActiveTab('team')}
           />
         )}
 

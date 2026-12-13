@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import {useEffect, useState} from 'react';
 import type {RideEvent} from '../types/cycling';
-import {downloadEventJson, formatDuration} from '../services/geoUtils';
+import {downloadEventGpx, downloadEventJson, formatDuration} from '../services/geoUtils';
 import {idbCache} from '../services/indexedDb';
 import {generateEventRecapVideo} from '../services/videoGenerator';
 import {isLikelyOfflineError} from '../services/offlineSync';
@@ -276,6 +276,15 @@ export function EventDetailModal({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => downloadEventGpx(event)}
+              className="min-h-[40px] rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5"
+              title="Download GPX track file"
+            >
+              <Download className="w-3.5 h-3.5" />
+              GPX
+            </button>
             <button
               type="button"
               onClick={() => downloadEventJson(event)}

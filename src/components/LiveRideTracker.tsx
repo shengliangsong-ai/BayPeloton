@@ -3,14 +3,14 @@ import {
   Compass,
   Download,
   Flag,
-  MapPin,
-  Navigation,
+  Lock,
   Pause,
-  Play,
-  Plus,
   Route as RouteIcon,
   Share2,
   Square,
+  Navigation,
+  Plus,
+  Upload,
 } from 'lucide-react';
 import {useEffect, useMemo, useRef, useState} from 'react';
 import type {
@@ -25,9 +25,11 @@ import {
   buildElevationSamplesFromPoints,
   computeElevationGainFt,
   computeTrackDistanceMi,
+  downloadRouteGpx,
   formatDuration,
   interpolateElevationFromProfile,
   metersToFeet,
+  parseGpxText,
 } from '../services/geoUtils';
 import {idbCache} from '../services/indexedDb';
 import {isLikelyOfflineError} from '../services/offlineSync';
@@ -39,6 +41,7 @@ interface LiveRideTrackerProps {
   routes: CyclingRoute[];
   riders: RiderMember[];
   initialRouteId?: string | null;
+  isOwner?: boolean;
   onRouteCreated: (route: CyclingRoute) => void;
   onEventSaved: (event: RideEvent) => void;
   onShareRoute: (route: CyclingRoute) => void;
@@ -50,6 +53,7 @@ export function LiveRideTracker({
   routes,
   riders,
   initialRouteId,
+  isOwner = false,
   onRouteCreated,
   onEventSaved,
   onShareRoute,
@@ -85,6 +89,7 @@ export function LiveRideTracker({
   const [elevSourceNote, setElevSourceNote] = useState<string>('Waiting for GPS');
   const [gpsError, setGpsError] = useState<string | null>(null);
   const [followRider, setFollowRider] = useState(true);
+  const [wakeLockActive, setWakeLockActive] = useState(false);
 
   // Finish & Save Trip modal state
   const [showFinishDialog, setShowFinishDialog] = useState(false);
@@ -92,6 +97,8 @@ export function LiveRideTracker({
   const [tripRiderName, setTripRiderName] = useState(riders[0]?.name ?? 'Marcus Chen');
   const [tripRiderCount, setTripRiderCount] = useState(42);
   const [tripNotes, setTripNotes] = useState('');
+  const [selectedAttendeeIds, setSelectedAttendeeIds] = useState<string[]>([]);
+  const [attendeeSearch, setAttendeeSearch] = useState('');
   const [savingTrip, setSavingTrip] = useState(false);
 
   // Route Builder state (Google Routes API + Elevation API)
@@ -113,6 +120,8 @@ export function LiveRideTracker({
   const simTimerRef = useRef<number | null>(null);
   const simIndexRef = useRef(0);
   const lastElevLookupRef = useRef<number>(0);
+  const wakeLockRef = useRef<{release: () => Promise<void>} | null>(null);
+  const gpxInputRef = useRef<HTMLInputElement | null>(null);
 
   const {
     computeCyclingRoute,
@@ -158,6 +167,76 @@ export function LiveRideTracker({
     });
   }, [gpsPoints, activeRoute]);
 
+  const releaseWakeLock = async () => {
+    if (wakeLockRef.current) {
+      try {
+        await wakeLockRef.current.release();
+      } catch {
+        // Ignore already-released wake lock errors
+      }
+      wakeLockRef.current = null;
+    }
+    setWakeLockActive(false);
+  };
+
+  // Keep iPhone / mobile screen awake during live GPS rides
+  useEffect(() => {
+    const shouldHoldWakeLock = trackingState === 'active' && sourceType === 'gps';
+    if (!shouldHoldWakeLock) {
+      void releaseWakeLock();
+      return;
+    }
+
+    type WakeLockSentinelLike = {
+      release: () => Promise<void>;
+      addEventListener?: (type: string, listener: () => void) => void;
+    };
+    type NavigatorWithWakeLock = Navigator & {
+      wakeLock?: {
+        request: (type: 'screen') => Promise<WakeLockSentinelLike>;
+      };
+    };
+
+    const nav = navigator as NavigatorWithWakeLock;
+    if (!nav.wakeLock) return;
+
+    let cancelled = false;
+    const requestLock = async () => {
+      try {
+        const sentinel = await nav.wakeLock!.request('screen');
+        if (cancelled) {
+          await sentinel.release();
+          return;
+        }
+        wakeLockRef.current = sentinel;
+        setWakeLockActive(true);
+        sentinel.addEventListener?.('release', () => {
+          if (wakeLockRef.current === sentinel) {
+            wakeLockRef.current = null;
+            setWakeLockActive(false);
+          }
+        });
+      } catch {
+        setWakeLockActive(false);
+      }
+    };
+
+    void requestLock();
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && !wakeLockRef.current) {
+        void requestLock();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      void releaseWakeLock();
+    };
+  }, [trackingState, sourceType]);
+
   const stopAllWatchers = () => {
     if (watchIdRef.current !== null && navigator.geolocation) {
       navigator.geolocation.clearWatch(watchIdRef.current);
@@ -170,7 +249,10 @@ export function LiveRideTracker({
   };
 
   useEffect(() => {
-    return () => stopAllWatchers();
+    return () => {
+      stopAllWatchers();
+      void releaseWakeLock();
+    };
   }, []);
 
   const handleStartGps = async () => {
@@ -205,9 +287,9 @@ export function LiveRideTracker({
             setCurrentElevFt(offlineElevFt);
             setElevSourceNote('Offline Cached Route Elevation');
           } else {
-            // 2. When online, enrich via Google Maps Elevation API (throttled every 12s)
+            // 2. When owner is online, enrich via Google Maps Elevation API (throttled every 12s)
             const now = Date.now();
-            if (navigator.onLine && now - lastElevLookupRef.current > 12000) {
+            if (isOwner && navigator.onLine && now - lastElevLookupRef.current > 12000) {
               lastElevLookupRef.current = now;
               const ft = await lookupPointElevationFt(latitude, longitude);
               if (ft !== null) {
@@ -340,16 +422,75 @@ export function LiveRideTracker({
     [liveElevationSamples]
   );
 
+  const handleImportGpx = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setGpsError(null);
+    try {
+      const parsed = parseGpxText(await file.text());
+      stopAllWatchers();
+      setSourceType('gps');
+      setTrackingState('paused');
+      setGpsPoints(parsed.points);
+      setElapsedSec(parsed.durationMin * 60);
+      setCurrentSpeedMph(
+        Number((parsed.distanceMi / Math.max(0.1, parsed.durationMin / 60)).toFixed(1))
+      );
+      const lastWithElev = [...parsed.points]
+        .reverse()
+        .find((pt) => pt.elevationM != null);
+      if (lastWithElev?.elevationM != null) {
+        setCurrentElevFt(Math.round(metersToFeet(lastWithElev.elevationM)));
+      }
+      setElevSourceNote(`Imported GPX: ${parsed.name}`);
+      setTripTitle(parsed.name);
+    } catch (err) {
+      setGpsError(err instanceof Error ? err.message : 'Unable to parse GPX file.');
+    } finally {
+      if (gpxInputRef.current) gpxInputRef.current.value = '';
+    }
+  };
+
   const openFinishModal = () => {
     handlePause();
-    setTripTitle(`${activeRoute?.name ?? 'Bay Area Saturday Ride'} — Saturday Ride`);
+    setTripTitle(
+      tripTitle.trim() && gpsPoints.length > 0 && elevSourceNote.startsWith('Imported GPX:')
+        ? tripTitle
+        : `${activeRoute?.name ?? 'Bay Area Saturday Ride'} — Saturday Ride`
+    );
     setTripNotes(
       `Tracked ${liveDistanceMi || activeRoute?.distanceMi || 25} mi with +${(
         liveElevationGainFt || activeRoute?.elevationGainFt || 1800
       ).toLocaleString()} ft elevation gain across ${activeRoute?.region ?? 'Bay Area'}.`
     );
+    const leader = riders.find((r) => r.name === tripRiderName);
+    setSelectedAttendeeIds(leader ? [leader.id] : []);
+    setAttendeeSearch('');
     setShowFinishDialog(true);
   };
+
+  const toggleAttendee = (riderId: string) => {
+    setSelectedAttendeeIds((prev) => {
+      const next = prev.includes(riderId)
+        ? prev.filter((id) => id !== riderId)
+        : [...prev, riderId];
+      if (next.length > tripRiderCount) {
+        setTripRiderCount(next.length);
+      }
+      return next;
+    });
+  };
+
+  const filteredModalRiders = useMemo(() => {
+    const q = attendeeSearch.trim().toLowerCase();
+    if (!q) return riders;
+    return riders.filter(
+      (r) =>
+        r.name.toLowerCase().includes(q) ||
+        r.city.toLowerCase().includes(q) ||
+        r.paceGroup.toLowerCase().includes(q)
+    );
+  }, [riders, attendeeSearch]);
 
   const handleSaveTrip = async () => {
     if (!tripTitle.trim()) return;
@@ -390,6 +531,7 @@ export function LiveRideTracker({
         coverImage: activeRoute?.coverImage,
         status: 'completed' as const,
         recordedBy: tripRiderName,
+        attendeeIds: selectedAttendeeIds,
       };
 
       const saveOfflineFallback = async () => {
@@ -399,7 +541,7 @@ export function LiveRideTracker({
           id: tempId,
           ...payload,
           avgSpeedMph,
-          attendeeIds: [],
+          attendeeIds: selectedAttendeeIds,
           topClimbers: [],
         };
         await idbCache.saveEvent(localEvent);
@@ -601,10 +743,10 @@ export function LiveRideTracker({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">
-            Live GPS &amp; Route Studio
+            Live Ride &amp; Route Map
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            Real-time iPhone GPS &amp; Google Maps Elevation · Share Bay Area routes
+            iPhone GPS, elevation profile &amp; route sharing
           </p>
         </div>
 
@@ -618,7 +760,7 @@ export function LiveRideTracker({
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            Live Ride Tracker
+            Live Ride
           </button>
           <button
             type="button"
@@ -629,7 +771,7 @@ export function LiveRideTracker({
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            Build &amp; Share Route
+            Build Route
           </button>
         </div>
       </div>
@@ -698,14 +840,25 @@ export function LiveRideTracker({
                   <span className="text-xs text-slate-500 truncate">
                     Meetup: {activeRoute.meetupSpot}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => onShareRoute(activeRoute)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 shrink-0 min-h-[36px]"
-                  >
-                    <Share2 className="w-3.5 h-3.5" />
-                    Share Route
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => downloadRouteGpx(activeRoute)}
+                      title="Download GPX file for bike computer or watch"
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 min-h-[36px]"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      GPX
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onShareRoute(activeRoute)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 min-h-[36px]"
+                    >
+                      <Share2 className="w-3.5 h-3.5" />
+                      Share Route
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
@@ -759,12 +912,17 @@ export function LiveRideTracker({
                 </div>
               </div>
 
-              <div className="pt-2 border-t border-slate-800 flex items-center justify-between text-xs font-mono text-slate-300 tabular-nums">
+              <div className="pt-2 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-slate-300 tabular-nums">
                 <span>
                   Elapsed: {Math.floor(elapsedSec / 60)}:
                   {String(elapsedSec % 60).padStart(2, '0')}
                 </span>
-                <span>{gpsPoints.length} GPS pts (IndexedDB)</span>
+                <span className="flex items-center gap-2">
+                  {wakeLockActive && (
+                    <span className="text-emerald-400">Screen Awake ·</span>
+                  )}
+                  <span>{gpsPoints.length} GPS pts</span>
+                </span>
               </div>
             </div>
 
@@ -838,8 +996,45 @@ export function LiveRideTracker({
                   Reset
                 </button>
               </div>
+
+              {trackingState !== 'active' && (
+                <div>
+                  <input
+                    ref={gpxInputRef}
+                    type="file"
+                    accept=".gpx,application/gpx+xml"
+                    onChange={(e) => void handleImportGpx(e)}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => gpxInputRef.current?.click()}
+                    className="w-full min-h-[40px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors inline-flex items-center justify-center gap-2"
+                  >
+                    <Upload className="w-3.5 h-3.5 text-amber-600" />
+                    Import GPX Track (Apple Watch / Garmin / Strava)
+                  </button>
+                </div>
+              )}
             </div>
           </div>
+        </div>
+      ) : !isOwner ? (
+        <div className="rounded-xl border border-slate-200 bg-white p-8 text-center space-y-3 max-w-lg mx-auto">
+          <Lock className="w-6 h-6 text-slate-500 mx-auto" />
+          <h2 className="text-lg font-semibold text-slate-900">
+            Owner Mode Required to Build Routes
+          </h2>
+          <p className="text-sm text-slate-600">
+            Read-only visitors can view, ride, and share all saved Saturday routes. Unlock Owner mode to calculate and save new Google Maps routes.
+          </p>
+          <button
+            type="button"
+            onClick={onRequireOwnerAuth}
+            className="min-h-[42px] rounded-xl bg-slate-900 px-5 py-2 text-xs font-semibold text-white hover:bg-slate-800 transition-colors"
+          >
+            Unlock Owner Mode
+          </button>
         </div>
       ) : (
         /* Route Builder Mode (Google Maps Routes API + Elevation API) */
@@ -850,10 +1045,10 @@ export function LiveRideTracker({
           >
             <div>
               <h2 className="text-lg font-semibold text-slate-900">
-                Compute Bay Area Cycling Route
+                Build Cycling Route
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Uses Google Maps Routes API (Bicycling) &amp; Elevation API to generate a shareable route JSON.
+                Computes a bike route and elevation profile via Google Maps.
               </p>
             </div>
 
@@ -948,20 +1143,20 @@ export function LiveRideTracker({
 
             {builtPreview && (
               <div className="pt-4 border-t border-slate-200 space-y-3">
-                <div className="grid grid-cols-3 gap-2 text-center font-mono tabular-nums">
-                  <div className="rounded-lg bg-slate-50 p-2.5">
+                <div className="grid grid-cols-3 divide-x divide-slate-200 text-center font-mono tabular-nums py-1">
+                  <div>
                     <p className="text-[11px] text-slate-500">Distance</p>
                     <p className="text-sm font-bold text-slate-900">
                       {builtPreview.distanceMi} mi
                     </p>
                   </div>
-                  <div className="rounded-lg bg-slate-50 p-2.5">
+                  <div>
                     <p className="text-[11px] text-slate-500">Elev Gain</p>
                     <p className="text-sm font-bold text-amber-700">
                       +{builtPreview.elevationGainFt.toLocaleString()} ft
                     </p>
                   </div>
-                  <div className="rounded-lg bg-slate-50 p-2.5">
+                  <div>
                     <p className="text-[11px] text-slate-500">Est Time</p>
                     <p className="text-sm font-bold text-slate-900">
                       {formatDuration(builtPreview.estimatedDurationMin)}
@@ -1020,12 +1215,12 @@ export function LiveRideTracker({
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl space-y-4">
+          <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl space-y-4">
             <h3 className="text-lg font-bold text-slate-900">
               Save Saturday Trip JSON
             </h3>
             <p className="text-xs text-slate-500">
-              Saves one structured JSON file for this trip, updates the 100-rider leaderboard, and opens the Recap Video &amp; YouTube Upload studio.
+              Saves one structured JSON file for this trip, updates checked-in riders on the 100-rider leaderboard, and opens the Recap Video studio.
             </p>
 
             <div>
@@ -1072,12 +1267,78 @@ export function LiveRideTracker({
               </div>
             </div>
 
+            {/* Saturday Attendance Check-In */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-semibold text-slate-700">
+                  Leaderboard Check-In ({selectedAttendeeIds.length} riders selected)
+                </label>
+                <div className="flex items-center gap-2 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const topIds = riders.slice(0, 10).map((r) => r.id);
+                      setSelectedAttendeeIds(topIds);
+                      if (topIds.length > tripRiderCount) {
+                        setTripRiderCount(topIds.length);
+                      }
+                    }}
+                    className="font-semibold text-amber-700 hover:underline"
+                  >
+                    Top 10
+                  </button>
+                  {selectedAttendeeIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedAttendeeIds([])}
+                      className="font-semibold text-slate-500 hover:underline"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
+              <input
+                type="search"
+                value={attendeeSearch}
+                onChange={(e) => setAttendeeSearch(e.target.value)}
+                placeholder="Search 100 riders by name or city..."
+                className="w-full min-h-[36px] rounded-lg border border-slate-300 px-3 text-xs"
+              />
+              <div className="max-h-36 overflow-y-auto divide-y divide-slate-100 rounded-lg border border-slate-200">
+                {filteredModalRiders.map((r) => {
+                  const checked = selectedAttendeeIds.includes(r.id);
+                  return (
+                    <label
+                      key={r.id}
+                      className="flex items-center justify-between gap-2 px-3 py-2 text-xs hover:bg-slate-50 cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleAttendee(r.id)}
+                          className="h-4 w-4 rounded border-slate-300 text-amber-600 focus:ring-amber-500"
+                        />
+                        <span className="font-medium text-slate-800 truncate">
+                          {r.name}
+                        </span>
+                      </span>
+                      <span className="text-[11px] font-mono text-slate-500 shrink-0">
+                        {r.city} · {r.paceGroup.split(' ')[0]}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
                 Saturday Ride Notes
               </label>
               <textarea
-                rows={3}
+                rows={2}
                 value={tripNotes}
                 onChange={(e) => setTripNotes(e.target.value)}
                 className="w-full rounded-lg border border-slate-300 p-3 text-sm"

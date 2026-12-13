@@ -1,4 +1,9 @@
-import type {ElevationSample, LatLngPoint, RideEvent} from '../types/cycling';
+import type {
+  CyclingRoute,
+  ElevationSample,
+  LatLngPoint,
+  RideEvent,
+} from '../types/cycling';
 
 export function haversineMiles(
   a: {lat: number; lng: number},
@@ -116,4 +121,174 @@ export function downloadEventJson(event: RideEvent) {
   a.download = `${event.id}.json`;
   a.click();
   URL.revokeObjectURL(url);
+}
+
+function escapeXml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function buildGpxXml(
+  trackName: string,
+  path: Array<{lat: number; lng: number}>,
+  elevationProfile: ElevationSample[]
+): string {
+  const lines = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<gpx version="1.1" creator="Bay Peloton" xmlns="http://www.topografix.com/GPX/1/1">',
+    `  <metadata><name>${escapeXml(trackName)}</name></metadata>`,
+    '  <trk>',
+    `    <name>${escapeXml(trackName)}</name>`,
+    '    <trkseg>',
+  ];
+
+  for (let i = 0; i < path.length; i++) {
+    const pt = path[i];
+    const sample =
+      elevationProfile.length > 0
+        ? elevationProfile[
+            Math.min(
+              elevationProfile.length - 1,
+              Math.round(
+                (i / Math.max(1, path.length - 1)) * (elevationProfile.length - 1)
+              )
+            )
+          ]
+        : undefined;
+    const eleMeters =
+      sample != null ? (sample.elevationFt / 3.28084).toFixed(1) : null;
+    if (eleMeters !== null) {
+      lines.push(
+        `      <trkpt lat="${pt.lat.toFixed(6)}" lon="${pt.lng.toFixed(6)}"><ele>${eleMeters}</ele></trkpt>`
+      );
+    } else {
+      lines.push(
+        `      <trkpt lat="${pt.lat.toFixed(6)}" lon="${pt.lng.toFixed(6)}" />`
+      );
+    }
+  }
+
+  lines.push('    </trkseg>', '  </trk>', '</gpx>');
+  return lines.join('\n');
+}
+
+function triggerGpxDownload(xml: string, baseSlug: string) {
+  const safeName = baseSlug
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 60);
+  const blob = new Blob([xml], {type: 'application/gpx+xml'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${safeName || 'bay-peloton-ride'}.gpx`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+export function downloadRouteGpx(route: CyclingRoute) {
+  const xml = buildGpxXml(route.name, route.path, route.elevationProfile);
+  triggerGpxDownload(xml, route.id || route.name);
+}
+
+export function downloadEventGpx(event: RideEvent) {
+  const xml = buildGpxXml(event.routeName || event.title, event.path, event.elevationProfile);
+  triggerGpxDownload(xml, event.id || event.routeName);
+}
+
+export interface ParsedGpxRide {
+  name: string;
+  date: string;
+  points: LatLngPoint[];
+  distanceMi: number;
+  elevationGainFt: number;
+  durationMin: number;
+  elevationProfile: ElevationSample[];
+}
+
+export function parseGpxText(xmlText: string): ParsedGpxRide {
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(xmlText, 'application/xml');
+  if (doc.querySelector('parsererror')) {
+    throw new Error('Invalid GPX XML file.');
+  }
+
+  const nameEl =
+    doc.querySelector('trk > name') ??
+    doc.querySelector('rte > name') ??
+    doc.querySelector('metadata > name');
+  const rawName = (nameEl?.textContent ?? '').trim().slice(0, 100);
+
+  let rawNodes = Array.from(doc.querySelectorAll('trkpt'));
+  if (rawNodes.length < 2) {
+    rawNodes = Array.from(doc.querySelectorAll('rtept'));
+  }
+  if (rawNodes.length < 2) {
+    throw new Error('GPX file must contain at least 2 track or route points.');
+  }
+
+  const allPoints: LatLngPoint[] = [];
+  for (const node of rawNodes) {
+    const lat = Number(node.getAttribute('lat'));
+    const lng = Number(node.getAttribute('lon'));
+    if (
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lng) ||
+      lat < -90 ||
+      lat > 90 ||
+      lng < -180 ||
+      lng > 180
+    ) {
+      continue;
+    }
+
+    const eleText = node.querySelector('ele')?.textContent;
+    const eleNum = eleText != null ? Number(eleText) : NaN;
+    const elevationM =
+      Number.isFinite(eleNum) && eleNum >= -500 && eleNum <= 9000
+        ? eleNum
+        : undefined;
+
+    const timeText = node.querySelector('time')?.textContent;
+    const parsedTime = timeText ? Date.parse(timeText) : NaN;
+    const timestamp = Number.isFinite(parsedTime) ? parsedTime : undefined;
+
+    allPoints.push({lat, lng, elevationM, timestamp});
+  }
+
+  if (allPoints.length < 2) {
+    throw new Error('GPX file had fewer than 2 valid coordinates.');
+  }
+
+  const points = downsamplePath(allPoints, 1200);
+  const distanceMi = computeTrackDistanceMi(points);
+  const samples = downsamplePath(buildElevationSamplesFromPoints(points), 96);
+  const elevationGainFt = computeElevationGainFt(samples);
+
+  const firstTs = allPoints.find((p) => p.timestamp != null)?.timestamp;
+  const lastTs = [...allPoints].reverse().find((p) => p.timestamp != null)?.timestamp;
+  const durationMin =
+    firstTs && lastTs && lastTs > firstTs
+      ? Math.max(5, Math.round((lastTs - firstTs) / 60000))
+      : Math.max(15, Math.round((distanceMi / 14) * 60));
+
+  const date =
+    firstTs != null
+      ? new Date(firstTs).toISOString().slice(0, 10)
+      : new Date().toISOString().slice(0, 10);
+
+  return {
+    name: rawName || 'Imported GPX Ride',
+    date,
+    points,
+    distanceMi,
+    elevationGainFt,
+    durationMin,
+    elevationProfile: samples,
+  };
 }

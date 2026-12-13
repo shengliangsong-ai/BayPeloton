@@ -70,9 +70,63 @@ For a typical weekly Saturday ride (**2.5–3 hours, 25–30 miles**), the real-
 
 ---
 
-## AI Prompt to Clone This Site (For Teammates)
+## How to Fork & Launch Your Own Site (First-Time Setup Only)
 
-Any rider in the Saturday group can copy and paste the prompt below into **Google AI Studio Build** (or any AI coding assistant) to spin up their **own personal Bay Peloton website and iPhone Home Screen app**:
+Each rider in the group gets their own personal website + iPhone Home Screen app. You only need to import from GitHub **once**:
+
+1. **Fork the GitHub Repository**
+   - Open this project's GitHub page and click **Fork** (top right) to create your own personal copy under your GitHub account.
+2. **Load from GitHub into Google AI Studio (1st Time Only)**
+   - Open [Google AI Studio](https://aistudio.google.com/) -> **Build**, choose **Import from GitHub** (or connect your GitHub account), and pick your forked repository.
+   - AI Studio builds and hosts your personal copy automatically with its own live URL.
+3. **Set Up Maps & Claim Your Owner Lock**
+   - If prompted in AI Studio, accept the Google Maps setup (and optional YouTube OAuth if you want 1-tap YouTube uploads from your browser).
+   - Open your live app URL, click **Claim Owner** in the top-right header, and choose your private **Owner Passcode** so all visitors are read-only and only you can edit your rides and routes.
+4. **Install on Your iPhone & Link With the Team**
+   - Open your live URL in iPhone **Safari** -> **Share** -> **Add to Home Screen**.
+   - Share your website URL with your group so everyone can link each other in **Team Hub**.
+
+---
+
+## Weekly Workflow: Add a New Route or Clone a Teammate's Route
+
+After your 1st-time setup, you never need to fork again. Each week, pick whichever method you prefer:
+
+### Method 1: Directly in Your App (No AI Studio Needed)
+1. Tap **Owner Lock** (top right) and enter your passcode.
+2. Open **Live Ride -> Build Route**, enter your **Start**, **Climb/Scenic Waypoint**, and **Coffee Finish**.
+3. Click **Calculate Google Maps Route** -> **Save & Share Club Route**, then tap **Share Route** to text the `?route=...` link to the group.
+
+### Method 2: Just Open Google AI Studio & Paste a Prompt
+
+Open your existing app project in Google AI Studio and paste either prompt below:
+
+#### Prompt A — Add a Brand-New Weekly Saturday Route
+```text
+Add a new Saturday Bay Area cycling route to my Bay Peloton app:
+- Route Name: [e.g., Woodside Bakery to Skyline & Kings Mountain Loop]
+- Region: [Marin / Peninsula / East Bay / San Francisco / South Bay]
+- Meetup Spot: [e.g., Robert's Market, Woodside, CA]
+- Route Stops: [Start location -> Climb / Scenic waypoint -> Coffee finish]
+- Target Ride: [~25-30 miles, 2.5-3 hours]
+
+Compute real cycling geometry and elevation samples using Google Maps Routes & Elevation (never guess coordinates), save the route in server/seedData.ts and data/routes/, and make it available in the Dashboard and Live Ride selector.
+```
+
+#### Prompt B — Clone Another Rider's Route to Your Site
+```text
+Clone a cycling route from my teammate's Bay Peloton website onto my personal site:
+- Teammate Website URL (or shared ?route= link): [PASTE TEAMMATE URL HERE]
+- Route Name to Clone: [ROUTE NAME]
+
+Fetch their public /api/routes JSON, copy that route's path, waypoints, distance, and elevation profile into my data/routes/ folder (and server/seedData.ts), and keep all my existing rides, owner passcode, and teammate links intact.
+```
+
+---
+
+## AI Prompt to Build From Scratch (Without Forking)
+
+If someone wants to recreate the entire app from a blank Google AI Studio project instead of forking on GitHub, paste this prompt:
 
 ```text
 Build a personal cycling club web app and installable iPhone Home Screen PWA called "[MY NAME]'s Bay Peloton" for our San Francisco Bay Area Saturday cycling group (weekly 2.5–3 hour, 25–30 mile rides across Marin, Peninsula, East Bay, and SF).
@@ -151,10 +205,10 @@ npm start
 
 ## Connecting Everyone's Apps Into One Team
 
-1. Each rider deploys their own personal copy of this app and sets their own **Owner Passcode** (so nobody else can overwrite their rides).
-2. In **Team Hub**, each rider updates **My Personal Website Node** with their name, bike, pace group, and public app URL.
-3. Add teammates' website URLs under **Link Teammate Website URL** (or click **Import Team JSON** using a shared `bay-peloton-team-links.json` roster file).
-4. Click **Sync All Teammate Feeds** to pull each teammate's live totals and YouTube ride videos from their `GET /api/team/feed` endpoint.
+1. Each rider forks/deploys their own personal copy of this app and sets their own **Owner Passcode** (so nobody else can overwrite their rides).
+2. In **Team Hub**, unlock Owner mode and click **Edit Profile** to set your name, bike, pace group, and public app URL.
+3. Click **Link Teammate** to add teammates' website URLs (or click **Import** using a shared `bay-peloton-team-links.json` file).
+4. Click **Sync All** to pull each teammate's live totals and YouTube ride videos from their `GET /api/team/feed` endpoint.
 
 ---
 

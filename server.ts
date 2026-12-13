@@ -32,6 +32,7 @@ import type {
   TeamFeedPayload,
   TeammateEventPreview,
   TeammateNode,
+  TeammateRoutePreview,
 } from './src/types/cycling.ts';
 
 dotenv.config();
@@ -144,6 +145,7 @@ function ensureSeededStorage() {
       paceGroup: 'B-Tempo (15-17 mph)',
       bike: 'Road / Endurance Bike',
       publicAppUrl: process.env.APP_URL?.trim() || '',
+      githubRepoUrl: process.env.GITHUB_REPO_URL?.trim() || '',
       groupName: 'Bay Area Saturday Peloton',
       bio: 'Saturday morning 25–30 mi Bay Area rides with GPS elevation logs and YouTube video recaps.',
       updatedAt: new Date().toISOString(),
@@ -197,7 +199,13 @@ function writeRiders(riders: RiderMember[]) {
 }
 
 function readOwnerProfile(): OwnerProfile {
-  return JSON.parse(fs.readFileSync(OWNER_PROFILE_FILE, 'utf8')) as OwnerProfile;
+  const parsed = JSON.parse(
+    fs.readFileSync(OWNER_PROFILE_FILE, 'utf8')
+  ) as OwnerProfile;
+  return {
+    ...parsed,
+    githubRepoUrl: parsed.githubRepoUrl || process.env.GITHUB_REPO_URL?.trim() || '',
+  };
 }
 
 function writeOwnerProfile(profile: OwnerProfile) {
@@ -295,6 +303,23 @@ async function startServer() {
       }
     }
 
+    let githubRepoUrl = current.githubRepoUrl ?? '';
+    if (typeof body.githubRepoUrl === 'string') {
+      const trimmedGit = body.githubRepoUrl.trim();
+      if (!trimmedGit) {
+        githubRepoUrl = '';
+      } else {
+        const normalizedGit = normalizePublicWebUrl(trimmedGit);
+        if (!normalizedGit) {
+          res.status(400).json({
+            error: 'GitHub Repo URL must be a valid public https:// URL.',
+          });
+          return;
+        }
+        githubRepoUrl = normalizedGit;
+      }
+    }
+
     const updated: OwnerProfile = {
       siteTitle: String(body.siteTitle ?? current.siteTitle).trim().slice(0, 100) || current.siteTitle,
       ownerName: String(body.ownerName ?? current.ownerName).trim().slice(0, 80) || current.ownerName,
@@ -302,6 +327,7 @@ async function startServer() {
       paceGroup: (body.paceGroup ?? current.paceGroup) as PaceGroup,
       bike: String(body.bike ?? current.bike).trim().slice(0, 80) || current.bike,
       publicAppUrl,
+      githubRepoUrl,
       groupName: String(body.groupName ?? current.groupName).trim().slice(0, 80) || current.groupName,
       bio: String(body.bio ?? current.bio).trim().slice(0, 280),
       updatedAt: new Date().toISOString(),
@@ -332,6 +358,19 @@ async function startServer() {
       youtubeUrl: e.youtubeUrl,
     }));
 
+    const routes: TeammateRoutePreview[] = readAllRoutes()
+      .slice(0, 12)
+      .map((r) => ({
+        id: r.id,
+        name: r.name,
+        region: r.region,
+        meetupSpot: r.meetupSpot,
+        distanceMi: r.distanceMi,
+        elevationGainFt: r.elevationGainFt,
+        estimatedDurationMin: r.estimatedDurationMin,
+        difficulty: r.difficulty,
+      }));
+
     const payload: TeamFeedPayload = {
       schema: 'bay-peloton-feed-v1',
       owner,
@@ -342,10 +381,29 @@ async function startServer() {
         totalRiders: riders.length,
       },
       recentEvents,
+      routes,
       generatedAt: new Date().toISOString(),
     };
 
     res.json(payload);
+  });
+
+  app.get('/api/backup', requireOwner, (_req, res) => {
+    const backup = {
+      schema: 'bay-peloton-backup-v1',
+      exportedAt: new Date().toISOString(),
+      ownerProfile: readOwnerProfile(),
+      routes: readAllRoutes(),
+      events: readAllEvents(),
+      riders: readAllRiders(),
+      teammates: readTeammates(),
+    };
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="bay-peloton-backup-${dateStamp}.json"`
+    );
+    res.json(backup);
   });
 
   // Teammate website links directory
@@ -503,6 +561,19 @@ async function startServer() {
           }))
         : [];
 
+      const safeRoutes: TeammateRoutePreview[] = Array.isArray(data.routes)
+        ? data.routes.slice(0, 12).map((rt, rIdx) => ({
+            id: String(rt.id ?? `rt-${rIdx}`).slice(0, 100),
+            name: String(rt.name ?? 'Bay Area Route').slice(0, 100),
+            region: (rt.region ?? 'Marin') as BayAreaRegion,
+            meetupSpot: String(rt.meetupSpot ?? 'Bay Area').slice(0, 100),
+            distanceMi: Number(rt.distanceMi ?? 25),
+            elevationGainFt: Math.round(Number(rt.elevationGainFt ?? 1500)),
+            estimatedDurationMin: Math.round(Number(rt.estimatedDurationMin ?? 150)),
+            difficulty: (rt.difficulty ?? 'Steady Tempo') as CyclingRoute['difficulty'],
+          }))
+        : [];
+
       const updated: TeammateNode = {
         ...mate,
         siteTitle: data.owner?.siteTitle
@@ -523,6 +594,7 @@ async function startServer() {
           totalCompletedEvents: Math.round(Number(data.summary.totalCompletedEvents ?? 0)),
         },
         recentEvents: safeEvents,
+        routes: safeRoutes,
       };
 
       teammates[idx] = updated;
@@ -540,6 +612,135 @@ async function startServer() {
       teammates[idx] = failed;
       writeTeammates(teammates);
       res.status(200).json(failed);
+    }
+  });
+
+  app.post('/api/teammates/:id/clone-route', requireOwner, async (req, res) => {
+    const id = req.params.id;
+    const routeId = String((req.body as {routeId?: string})?.routeId ?? '').trim();
+    if (!isSafeId(id) || !isSafeId(routeId)) {
+      res.status(400).json({error: 'Invalid teammate or route ID'});
+      return;
+    }
+
+    const teammates = readTeammates();
+    const mate = teammates.find((t) => t.id === id);
+    if (!mate) {
+      res.status(404).json({error: 'Teammate link not found'});
+      return;
+    }
+
+    try {
+      const targetBase = await assertSafeFederationTarget(mate.appUrl);
+      const routeUrl = new URL(
+        `/api/routes/${encodeURIComponent(routeId)}`,
+        targetBase.origin
+      );
+      const upstream = await fetch(routeUrl.toString(), {
+        method: 'GET',
+        headers: {Accept: 'application/json'},
+        redirect: 'manual',
+        signal: AbortSignal.timeout(8000),
+      });
+
+      if (!upstream.ok) {
+        throw new Error(`Teammate route endpoint returned HTTP ${upstream.status}`);
+      }
+
+      const remote = (await upstream.json()) as Partial<CyclingRoute>;
+      if (!remote.name || !Array.isArray(remote.path) || remote.path.length < 2) {
+        throw new Error('Remote route did not contain valid coordinates.');
+      }
+
+      const safePath = remote.path
+        .slice(0, 2000)
+        .filter(
+          (p) =>
+            p &&
+            typeof p.lat === 'number' &&
+            typeof p.lng === 'number' &&
+            Number.isFinite(p.lat) &&
+            Number.isFinite(p.lng) &&
+            p.lat >= -90 &&
+            p.lat <= 90 &&
+            p.lng >= -180 &&
+            p.lng <= 180
+        )
+        .map((p) => ({lat: p.lat, lng: p.lng}));
+
+      if (safePath.length < 2) {
+        throw new Error('Remote route had insufficient valid GPS points.');
+      }
+
+      const slug = String(remote.name)
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '')
+        .slice(0, 48);
+      const newId = `${slug || 'cloned-route'}-${Date.now().toString().slice(-4)}`;
+
+      const cloned: CyclingRoute = {
+        id: newId,
+        name: String(remote.name).trim().slice(0, 100),
+        region: (remote.region ?? 'Marin') as BayAreaRegion,
+        meetupSpot: String(remote.meetupSpot ?? 'Bay Area Trailhead').slice(0, 100),
+        distanceMi: Number(remote.distanceMi ?? 25),
+        elevationGainFt: Math.round(Number(remote.elevationGainFt ?? 1500)),
+        estimatedDurationMin: Math.round(Number(remote.estimatedDurationMin ?? 150)),
+        difficulty: (remote.difficulty ?? 'Steady Tempo') as CyclingRoute['difficulty'],
+        description: String(
+          remote.description ?? `Cloned from ${mate.riderName}'s Bay Peloton site.`
+        ).slice(0, 400),
+        coverImage: '/src/assets/images/bay_area_hero_ride_1797142446172.jpg',
+        waypoints: Array.isArray(remote.waypoints)
+          ? remote.waypoints
+              .slice(0, 12)
+              .filter(
+                (w) =>
+                  w &&
+                  typeof w.lat === 'number' &&
+                  typeof w.lng === 'number' &&
+                  Number.isFinite(w.lat) &&
+                  Number.isFinite(w.lng)
+              )
+              .map((w) => ({
+                label: String(w.label ?? 'Waypoint').slice(0, 80),
+                lat: w.lat,
+                lng: w.lng,
+              }))
+          : [],
+        path: safePath,
+        elevationProfile: Array.isArray(remote.elevationProfile)
+          ? remote.elevationProfile
+              .slice(0, 512)
+              .filter(
+                (s) =>
+                  s &&
+                  Number.isFinite(s.distanceMi) &&
+                  Number.isFinite(s.elevationFt) &&
+                  Number.isFinite(s.lat) &&
+                  Number.isFinite(s.lng)
+              )
+          : [],
+        createdAt: new Date().toISOString(),
+        createdBy: `Cloned from ${mate.riderName}`.slice(0, 60),
+      };
+
+      const target = resolveInside(ROUTES_DIR, `${newId}.json`);
+      if (!target) {
+        res.status(400).json({error: 'Invalid cloned route path'});
+        return;
+      }
+
+      fs.writeFileSync(target, JSON.stringify(cloned, null, 2), 'utf8');
+      res.status(201).json(cloned);
+    } catch (err) {
+      res.status(400).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Unable to clone route from teammate site.',
+      });
     }
   });
 
