@@ -17,8 +17,10 @@ import {EventDetailModal} from './components/EventDetailModal';
 import {EventsArchiveView} from './components/EventsArchiveView';
 import {LeaderboardView} from './components/LeaderboardView';
 import {LiveRideTracker} from './components/LiveRideTracker';
+import {MissionView} from './components/MissionView';
 import {OwnerAuthModal} from './components/OwnerAuthModal';
 import {OfflineIndicator} from './components/PWAInstallButton';
+import {ShareQrModal} from './components/ShareQrModal';
 import {TeamHubView} from './components/TeamHubView';
 import {idbCache} from './services/indexedDb';
 import {
@@ -33,8 +35,10 @@ import {
 } from './services/ownerSession';
 import {initYouTubeAuth} from './services/youtubeAuth';
 import type {
+  ActivityType,
   ClubSummary,
   CyclingRoute,
+  MeetupRsvp,
   NextSaturdayRide,
   OwnerAuthStatus,
   OwnerProfile,
@@ -43,7 +47,13 @@ import type {
   TeammateNode,
 } from './types/cycling';
 
-type ActiveTab = 'dashboard' | 'live' | 'events' | 'leaderboard' | 'team';
+type ActiveTab =
+  | 'dashboard'
+  | 'live'
+  | 'events'
+  | 'leaderboard'
+  | 'team'
+  | 'mission';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
@@ -53,6 +63,7 @@ export default function App() {
   const [riders, setRiders] = useState<RiderMember[]>([]);
   const [ownerProfile, setOwnerProfile] = useState<OwnerProfile | null>(null);
   const [teammates, setTeammates] = useState<TeammateNode[]>([]);
+  const [rsvps, setRsvps] = useState<MeetupRsvp[]>([]);
   const [ownerAuth, setOwnerAuth] = useState<OwnerAuthStatus>({
     mode: 'unclaimed',
     authenticated: false,
@@ -65,7 +76,14 @@ export default function App() {
 
   const [loading, setLoading] = useState(true);
   const [selectedRouteId, setSelectedRouteId] = useState<string | null>(null);
+  const [selectedActivity, setSelectedActivity] = useState<ActivityType | null>(null);
+  const [archiveActivityFilter, setArchiveActivityFilter] = useState<'all' | ActivityType>('all');
   const [selectedEvent, setSelectedEvent] = useState<RideEvent | null>(null);
+  const [qrModalData, setQrModalData] = useState<{
+    title: string;
+    subtitle?: string;
+    url: string;
+  } | null>(null);
   const [shareToast, setShareToast] = useState<string | null>(null);
   const [quotaExceeded, setQuotaExceeded] = useState(false);
 
@@ -101,6 +119,7 @@ export default function App() {
         ridersRes,
         profileRes,
         matesRes,
+        rsvpsRes,
         authStatus,
       ] = await Promise.all([
         fetch('/api/summary'),
@@ -109,6 +128,7 @@ export default function App() {
         fetch('/api/riders'),
         fetch('/api/owner/profile'),
         fetch('/api/teammates'),
+        fetch('/api/rsvps'),
         fetchOwnerAuthStatus(),
       ]);
 
@@ -141,6 +161,10 @@ export default function App() {
           const mates = (await matesRes.json()) as TeammateNode[];
           setTeammates(mates);
           void idbCache.saveTeammates(mates);
+        }
+        if (rsvpsRes.ok) {
+          const rsvpData = (await rsvpsRes.json()) as MeetupRsvp[];
+          setRsvps(rsvpData);
         }
       } else {
         throw new Error('Server fetch returned non-OK status');
@@ -222,7 +246,14 @@ export default function App() {
     return () => window.removeEventListener('online', onOnline);
   }, [pendingSyncCount, handleSyncOutbox, loadAllData]);
 
-  // Support shared route links like ?route=marin-headlands-hawk-hill
+  // Support shared route links (?route=id), event links (?event=id), and ?tab=mission
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('tab') === 'mission') {
+      setActiveTab('mission');
+    }
+  }, []);
+
   useEffect(() => {
     if (routes.length === 0) return;
     const params = new URLSearchParams(window.location.search);
@@ -233,29 +264,53 @@ export default function App() {
     }
   }, [routes]);
 
-  const handleStartRide = (routeId?: string) => {
-    if (routeId) setSelectedRouteId(routeId);
+  useEffect(() => {
+    if (events.length === 0) return;
+    const params = new URLSearchParams(window.location.search);
+    const eventParam = params.get('event');
+    if (eventParam) {
+      const matched = events.find((e) => e.id === eventParam);
+      if (matched) {
+        setSelectedEvent(matched);
+        setActiveTab('events');
+      }
+    }
+  }, [events]);
+
+  const handleStartRide = (routeId?: string, activity?: ActivityType) => {
+    if (routeId) {
+      setSelectedRouteId(routeId);
+    } else if (activity) {
+      const matched = routes.find((r) => (r.activityType ?? 'Cycling') === activity);
+      if (matched) setSelectedRouteId(matched.id);
+    }
+    setSelectedActivity(activity ?? null);
     setActiveTab('live');
     window.scrollTo({top: 0, behavior: 'smooth'});
   };
 
-  const handleShareRoute = async (route: CyclingRoute) => {
+  const handleOpenSportArchive = (activity: ActivityType) => {
+    setArchiveActivityFilter(activity);
+    setActiveTab('events');
+    window.scrollTo({top: 0, behavior: 'smooth'});
+  };
+
+  const handleShareRoute = (route: CyclingRoute) => {
     const shareUrl = `${window.location.origin}/?route=${encodeURIComponent(route.id)}`;
-    try {
-      if (navigator.share) {
-        await navigator.share({
-          title: `${route.name} — Bay Peloton`,
-          text: `${route.distanceMi} mi · +${route.elevationGainFt.toLocaleString()} ft Bay Area Saturday ride`,
-          url: shareUrl,
-        });
-      } else if (navigator.clipboard) {
-        await navigator.clipboard.writeText(shareUrl);
-      }
-      setShareToast(`Route link copied: ${route.name}`);
-      window.setTimeout(() => setShareToast(null), 3200);
-    } catch {
-      // User dismissed native share sheet
-    }
+    setQrModalData({
+      title: route.name,
+      subtitle: `${route.distanceMi} mi · +${route.elevationGainFt.toLocaleString()} ft · ${route.meetupSpot}`,
+      url: shareUrl,
+    });
+  };
+
+  const handleShareEvent = (ev: RideEvent) => {
+    const shareUrl = `${window.location.origin}/?event=${encodeURIComponent(ev.id)}`;
+    setQrModalData({
+      title: ev.routeName,
+      subtitle: `${ev.date} · ${ev.distanceMi} mi · +${ev.elevationGainFt.toLocaleString()} ft`,
+      url: shareUrl,
+    });
   };
 
   const handleRouteCreated = (created: CyclingRoute) => {
@@ -348,6 +403,21 @@ export default function App() {
     }
   };
 
+  const handleRiderUpdated = (updated: RiderMember) => {
+    setRiders((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+    setShareToast(`Updated rider: ${updated.name}`);
+    window.setTimeout(() => setShareToast(null), 2600);
+  };
+
+  const handleRiderDeleted = (riderId: string) => {
+    setRiders((prev) => prev.filter((r) => r.id !== riderId));
+    setShareToast('Removed rider from roster.');
+    window.setTimeout(() => setShareToast(null), 2600);
+    if (navigator.onLine) {
+      void loadAllData();
+    }
+  };
+
   const handleOwnerButtonClick = () => {
     if (ownerAuth.authenticated) {
       clearOwnerToken();
@@ -393,20 +463,21 @@ export default function App() {
               onClick={() => setActiveTab('dashboard')}
               className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
             >
-              Bay Peloton
+              Weekend Pulse
             </button>
 
             <nav
               aria-label="Primary navigation"
-              className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600"
+              className="hidden md:flex items-center gap-4 lg:gap-5 text-sm font-medium text-slate-600"
             >
               {(
                 [
                   {id: 'dashboard', label: 'Dashboard'},
-                  {id: 'live', label: 'Live Ride'},
-                  {id: 'events', label: 'Events'},
+                  {id: 'live', label: 'Live Track'},
+                  {id: 'events', label: 'Trip Archive'},
                   {id: 'leaderboard', label: 'Leaderboard'},
                   {id: 'team', label: 'Team Hub'},
+                  {id: 'mission', label: 'Mission'},
                 ] as const
               ).map((item) => (
                 <button
@@ -482,7 +553,7 @@ export default function App() {
                 onClick={() => handleStartRide()}
                 className="min-h-[38px] rounded-lg bg-slate-900 px-3.5 sm:px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
               >
-                Start Ride
+                Start Track
               </button>
             </div>
           </div>
@@ -511,13 +582,26 @@ export default function App() {
                   events={events}
                   topRiders={riders}
                   ownerProfile={ownerProfile}
+                  rsvps={rsvps}
                   isOwner={ownerAuth.authenticated}
                   linkedTeammatesCount={teammates.length}
                   onStartRide={handleStartRide}
+                  onOpenSportArchive={handleOpenSportArchive}
                   onOpenEvent={(ev) => setSelectedEvent(ev)}
-                  onNavigateTab={setActiveTab}
+                  onNavigateTab={(tab) => {
+                    if (tab === 'events') setArchiveActivityFilter('all');
+                    setActiveTab(tab);
+                  }}
                   onShareRoute={(r) => void handleShareRoute(r)}
                   onUpdateNextRide={handleUpdateNextRide}
+                  onRsvpAdded={(created) => {
+                    setRsvps((prev) => [created, ...prev]);
+                    setShareToast(`RSVP saved: ${created.name} is in for ${created.activityType}!`);
+                    window.setTimeout(() => setShareToast(null), 2800);
+                  }}
+                  onRsvpDeleted={(id) => {
+                    setRsvps((prev) => prev.filter((r) => r.id !== id));
+                  }}
                 />
               )}
 
@@ -526,6 +610,7 @@ export default function App() {
                   routes={routes}
                   riders={riders}
                   initialRouteId={selectedRouteId}
+                  initialActivity={selectedActivity}
                   isOwner={ownerAuth.authenticated}
                   onRouteCreated={handleRouteCreated}
                   onRouteUpdated={handleRouteUpdated}
@@ -540,6 +625,7 @@ export default function App() {
               {activeTab === 'events' && (
                 <EventsArchiveView
                   events={events}
+                  initialActivityFilter={archiveActivityFilter}
                   isOwner={ownerAuth.authenticated}
                   onOpenEvent={(ev) => setSelectedEvent(ev)}
                   onEventImported={(ev) => {
@@ -554,8 +640,12 @@ export default function App() {
               {activeTab === 'leaderboard' && (
                 <LeaderboardView
                   riders={riders}
+                  events={events}
                   isOwner={ownerAuth.authenticated}
                   onRiderAdded={handleRiderAdded}
+                  onRiderUpdated={handleRiderUpdated}
+                  onRiderDeleted={handleRiderDeleted}
+                  onOpenEvent={(ev) => setSelectedEvent(ev)}
                   onRequireOwnerAuth={() => setShowOwnerModal(true)}
                 />
               )}
@@ -576,6 +666,21 @@ export default function App() {
                   }}
                   onBackupRestored={() => void loadAllData()}
                   onOpenArchitecture={() => setShowArchitectureModal(true)}
+                  onShowQr={(title, subtitle, url) =>
+                    setQrModalData({title, subtitle, url})
+                  }
+                />
+              )}
+
+              {activeTab === 'mission' && (
+                <MissionView
+                  summary={summary}
+                  routesCount={routes.length}
+                  teammatesCount={teammates.length}
+                  ownerProfile={ownerProfile}
+                  onStartRide={() => handleStartRide()}
+                  onOpenTeamHub={() => setActiveTab('team')}
+                  onOpenArchitecture={() => setShowArchitectureModal(true)}
                 />
               )}
             </>
@@ -586,9 +691,19 @@ export default function App() {
         <footer className="hidden md:block border-t border-slate-200 bg-white mt-12">
           <div className="mx-auto max-w-7xl px-6 lg:px-8 py-5 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500">
             <span>
-              {ownerProfile?.ownerName ?? 'Bay Peloton'} · {ownerProfile?.groupName ?? 'Saturday Bay Area Cycling Club'}
+              {ownerProfile?.ownerName ?? 'Weekend Pulse'} · {ownerProfile?.groupName ?? 'Weekend Team Sports & Health Social'}
             </span>
             <div className="flex items-center gap-4">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('mission');
+                  window.scrollTo({top: 0, behavior: 'smooth'});
+                }}
+                className="hover:text-slate-900 underline"
+              >
+                Our Mission
+              </button>
               <button
                 type="button"
                 onClick={() => setShowArchitectureModal(true)}
@@ -630,8 +745,8 @@ export default function App() {
             {(
               [
                 {id: 'dashboard', label: 'Club', icon: Activity},
-                {id: 'live', label: 'Ride', icon: Compass},
-                {id: 'events', label: 'Events', icon: Calendar},
+                {id: 'live', label: 'Track', icon: Compass},
+                {id: 'events', label: 'Trips', icon: Calendar},
                 {id: 'leaderboard', label: 'Leaders', icon: Trophy},
                 {id: 'team', label: 'Team', icon: Users},
               ] as const
@@ -665,6 +780,7 @@ export default function App() {
             onClose={() => setSelectedEvent(null)}
             onEventUpdated={handleEventUpdated}
             onEventDeleted={handleEventDeleted}
+            onShareEvent={handleShareEvent}
             onRequireOwnerAuth={() => setShowOwnerModal(true)}
             onOutboxChanged={() => void refreshOutboxCount()}
           />
@@ -693,6 +809,16 @@ export default function App() {
             ownerProfile={ownerProfile}
             onClose={() => setShowArchitectureModal(false)}
             onOpenTeamSettings={() => setActiveTab('team')}
+          />
+        )}
+
+        {/* Meetup QR Share Modal */}
+        {qrModalData && (
+          <ShareQrModal
+            title={qrModalData.title}
+            subtitle={qrModalData.subtitle}
+            url={qrModalData.url}
+            onClose={() => setQrModalData(null)}
           />
         )}
 

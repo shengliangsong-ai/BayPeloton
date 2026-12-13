@@ -1,19 +1,29 @@
 import {
+  Camera,
   Download,
   ExternalLink,
   Film,
+  Heart,
+  ImageDown,
   Link2,
   Pencil,
   Play,
+  Share2,
+  Sparkles,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
-import {useEffect, useState} from 'react';
-import type {BayAreaRegion, RideEvent} from '../types/cycling';
-import {downloadEventGpx, downloadEventJson, formatDuration} from '../services/geoUtils';
+import {useEffect, useRef, useState} from 'react';
+import type {ActivityType, BayAreaRegion, EventPhoto, RideEvent} from '../types/cycling';
+import {
+  downloadEventGpx,
+  downloadEventJson,
+  formatDuration,
+  parseHealthCsvText,
+} from '../services/geoUtils';
 import {idbCache} from '../services/indexedDb';
-import {generateEventRecapVideo} from '../services/videoGenerator';
+import {downloadEventSummaryPng, generateEventRecapVideo} from '../services/videoGenerator';
 import {isLikelyOfflineError} from '../services/offlineSync';
 import {OwnerAuthRequiredError, ownerFetch} from '../services/ownerSession';
 import {
@@ -32,8 +42,46 @@ interface EventDetailModalProps {
   onClose: () => void;
   onEventUpdated: (updated: RideEvent) => void;
   onEventDeleted?: (eventId: string) => void;
+  onShareEvent?: (event: RideEvent) => void;
   onRequireOwnerAuth: () => void;
   onOutboxChanged?: () => void;
+}
+
+async function resizeImageToDataUrl(file: File): Promise<string> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('Please choose a JPEG, PNG, or WebP image.');
+  }
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Could not decode the selected image.'));
+      el.src = objectUrl;
+    });
+    const maxDim = 960;
+    const scale = Math.min(1, maxDim / Math.max(img.width, img.height, 1));
+    const width = Math.max(1, Math.round(img.width * scale));
+    const height = Math.max(1, Math.round(img.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Could not initialize image canvas.');
+    }
+    ctx.drawImage(img, 0, 0, width, height);
+    let dataUrl = canvas.toDataURL('image/jpeg', 0.78);
+    if (dataUrl.length > 460_000) {
+      dataUrl = canvas.toDataURL('image/jpeg', 0.6);
+    }
+    if (dataUrl.length > 495_000) {
+      throw new Error('Image is still too large after compression. Try a smaller photo.');
+    }
+    return dataUrl;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
 }
 
 export function EventDetailModal({
@@ -42,6 +90,7 @@ export function EventDetailModal({
   onClose,
   onEventUpdated,
   onEventDeleted,
+  onShareEvent,
   onRequireOwnerAuth,
   onOutboxChanged,
 }: EventDetailModalProps) {
@@ -64,12 +113,36 @@ export function EventDetailModal({
   const [confirmDeleteEvent, setConfirmDeleteEvent] = useState(false);
   const [savingEventEdit, setSavingEventEdit] = useState(false);
   const [editTitle, setEditTitle] = useState(event.title);
+  const [editActivityType, setEditActivityType] = useState<ActivityType>(
+    event.activityType ?? 'Cycling'
+  );
   const [editRouteName, setEditRouteName] = useState(event.routeName);
   const [editDate, setEditDate] = useState(event.date);
   const [editStartTime, setEditStartTime] = useState(event.startTime);
   const [editRegion, setEditRegion] = useState<BayAreaRegion>(event.region);
   const [editRiderCount, setEditRiderCount] = useState(event.riderCount);
   const [editNotes, setEditNotes] = useState(event.notes);
+  const [includeEditWellness, setIncludeEditWellness] = useState(
+    Boolean(event.wellnessCheckIn)
+  );
+  const [editStressReset, setEditStressReset] = useState(
+    event.wellnessCheckIn?.stressReset ?? 4
+  );
+  const [editJoyScore, setEditJoyScore] = useState(
+    event.wellnessCheckIn?.joyScore ?? 5
+  );
+  const [editMondayReadiness, setEditMondayReadiness] = useState(
+    event.wellnessCheckIn?.mondayReadiness ?? 4
+  );
+  const [editWellnessNote, setEditWellnessNote] = useState(
+    event.wellnessCheckIn?.note ?? ''
+  );
+
+  const csvAttachInputRef = useRef<HTMLInputElement | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const [attachingCsv, setAttachingCsv] = useState(false);
+  const [photoCaption, setPhotoCaption] = useState('');
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
 
   // Load cached generated video blob from IndexedDB if available
   useEffect(() => {
@@ -148,7 +221,7 @@ export function EventDetailModal({
         `${event.routeName} (${event.date})`,
         `Distance: ${event.distanceMi} miles | Elevation Gain: +${event.elevationGainFt.toLocaleString()} ft`,
         `Duration: ${formatDuration(event.durationMin)} | Avg Speed: ${event.avgSpeedMph} mph`,
-        `Group Turnout: ${event.riderCount} Bay Area riders`,
+        `Group Turnout: ${event.riderCount} Weekend Crew members`,
         event.notes,
       ]
         .filter(Boolean)
@@ -272,12 +345,18 @@ export function EventDetailModal({
 
   const openEventEditor = () => {
     setEditTitle(event.title);
+    setEditActivityType(event.activityType ?? 'Cycling');
     setEditRouteName(event.routeName);
     setEditDate(event.date);
     setEditStartTime(event.startTime);
     setEditRegion(event.region);
     setEditRiderCount(event.riderCount);
     setEditNotes(event.notes);
+    setIncludeEditWellness(Boolean(event.wellnessCheckIn));
+    setEditStressReset(event.wellnessCheckIn?.stressReset ?? 4);
+    setEditJoyScore(event.wellnessCheckIn?.joyScore ?? 5);
+    setEditMondayReadiness(event.wellnessCheckIn?.mondayReadiness ?? 4);
+    setEditWellnessNote(event.wellnessCheckIn?.note ?? '');
     setConfirmDeleteEvent(false);
     setEditingEvent(true);
   };
@@ -293,12 +372,21 @@ export function EventDetailModal({
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
           title: editTitle.trim(),
+          activityType: editActivityType,
           routeName: editRouteName.trim(),
           date: editDate,
           startTime: editStartTime.trim(),
           region: editRegion,
           riderCount: editRiderCount,
           notes: editNotes.trim(),
+          wellnessCheckIn: includeEditWellness
+            ? {
+                stressReset: editStressReset,
+                joyScore: editJoyScore,
+                mondayReadiness: editMondayReadiness,
+                note: editWellnessNote.trim() || undefined,
+              }
+            : undefined,
         }),
       });
       const data = (await res.json()) as RideEvent & {error?: string};
@@ -308,7 +396,7 @@ export function EventDetailModal({
       await idbCache.saveEvent(data);
       onEventUpdated(data);
       setEditingEvent(false);
-      setStatusMessage('Saturday event details updated.');
+      setStatusMessage('Weekend session details updated.');
     } catch (err) {
       if (err instanceof OwnerAuthRequiredError) {
         onRequireOwnerAuth();
@@ -317,6 +405,152 @@ export function EventDetailModal({
       }
     } finally {
       setSavingEventEdit(false);
+    }
+  };
+
+  const handleAttachBiometricsCsv = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setAttachingCsv(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const text = await file.text();
+      const parsed = parseHealthCsvText(
+        text,
+        event.path,
+        event.elevationProfile,
+        `${event.date}T08:00:00Z`
+      );
+      const mergedSamples = [...(event.biometricSamples ?? []), ...parsed.samples];
+      const hrValues = mergedSamples
+        .map((s) => s.heartRateBpm)
+        .filter((v): v is number => v !== undefined);
+      const sysValues = mergedSamples
+        .map((s) => s.systolicMmHg)
+        .filter((v): v is number => v !== undefined);
+      const diaValues = mergedSamples
+        .map((s) => s.diastolicMmHg)
+        .filter((v): v is number => v !== undefined);
+
+      const payload = {
+        biometricSamples: mergedSamples,
+        elevationProfile: parsed.updatedElevationProfile,
+        avgHeartRateBpm:
+          hrValues.length > 0
+            ? Math.round(hrValues.reduce((a, b) => a + b, 0) / hrValues.length)
+            : undefined,
+        maxHeartRateBpm: hrValues.length > 0 ? Math.max(...hrValues) : undefined,
+        avgSystolicMmHg:
+          sysValues.length > 0
+            ? Math.round(sysValues.reduce((a, b) => a + b, 0) / sysValues.length)
+            : undefined,
+        avgDiastolicMmHg:
+          diaValues.length > 0
+            ? Math.round(diaValues.reduce((a, b) => a + b, 0) / diaValues.length)
+            : undefined,
+      };
+
+      const res = await ownerFetch(`/api/events/${encodeURIComponent(event.id)}`, {
+        method: 'PATCH',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(payload),
+      });
+      const updated = (await res.json()) as RideEvent & {error?: string};
+      if (!res.ok) {
+        throw new Error(updated.error ?? 'Failed to attach CSV biometrics.');
+      }
+      await idbCache.saveEvent(updated);
+      onEventUpdated(updated);
+      setStatusMessage(
+        `Attached ${parsed.importedCount} wearable CSV readings onto this session's GPS & elevation profile.`
+      );
+    } catch (err) {
+      if (err instanceof OwnerAuthRequiredError) {
+        onRequireOwnerAuth();
+      } else {
+        setErrorMessage(
+          err instanceof Error ? err.message : 'Unable to import wearable CSV.'
+        );
+      }
+    } finally {
+      setAttachingCsv(false);
+    }
+  };
+
+  const handleAddMemoryPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if ((event.photos?.length ?? 0) >= 6) {
+      setErrorMessage('Maximum 6 memory photos per weekend event.');
+      return;
+    }
+    setUploadingPhoto(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const dataUrl = await resizeImageToDataUrl(file);
+      const newPhoto: EventPhoto = {
+        id: `photo-${Date.now()}`,
+        dataUrl,
+        caption: photoCaption.trim() || undefined,
+        takenAt: new Date().toISOString(),
+      };
+      const nextPhotos = [...(event.photos ?? []), newPhoto];
+      const res = await ownerFetch(`/api/events/${encodeURIComponent(event.id)}`, {
+        method: 'PATCH',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({photos: nextPhotos}),
+      });
+      const updated = (await res.json()) as RideEvent & {error?: string};
+      if (!res.ok) {
+        throw new Error(updated.error ?? 'Failed to save memory photo.');
+      }
+      await idbCache.saveEvent(updated);
+      onEventUpdated(updated);
+      setPhotoCaption('');
+      setStatusMessage(
+        'Memory photo added! Regenerate the recap video to include it in the closing collage.'
+      );
+    } catch (err) {
+      if (err instanceof OwnerAuthRequiredError) {
+        onRequireOwnerAuth();
+      } else {
+        setErrorMessage(err instanceof Error ? err.message : 'Failed to upload photo.');
+      }
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
+
+  const handleDeleteMemoryPhoto = async (photoId: string) => {
+    setUploadingPhoto(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const nextPhotos = (event.photos ?? []).filter((p) => p.id !== photoId);
+      const res = await ownerFetch(`/api/events/${encodeURIComponent(event.id)}`, {
+        method: 'PATCH',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({photos: nextPhotos}),
+      });
+      const updated = (await res.json()) as RideEvent & {error?: string};
+      if (!res.ok) {
+        throw new Error(updated.error ?? 'Failed to remove memory photo.');
+      }
+      await idbCache.saveEvent(updated);
+      onEventUpdated(updated);
+      setStatusMessage('Memory photo removed.');
+    } catch (err) {
+      if (err instanceof OwnerAuthRequiredError) {
+        onRequireOwnerAuth();
+      } else {
+        setErrorMessage(err instanceof Error ? err.message : 'Failed to delete photo.');
+      }
+    } finally {
+      setUploadingPhoto(false);
     }
   };
 
@@ -357,7 +591,7 @@ export function EventDetailModal({
         <div className="sticky top-0 z-20 flex items-start justify-between gap-4 border-b border-slate-200 bg-white/95 px-6 py-4 backdrop-blur-md">
           <div>
             <p className="text-xs font-mono text-amber-700 font-semibold">
-              {event.date} · {event.region} · {event.riderCount} Riders
+              {event.date} · {event.activityType ?? 'Cycling'} · {event.region} · {event.riderCount} Participants
             </p>
             <h2
               id="event-modal-title"
@@ -367,7 +601,18 @@ export function EventDetailModal({
             </h2>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onShareEvent && (
+              <button
+                type="button"
+                onClick={() => onShareEvent(event)}
+                className="min-h-[40px] rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5"
+                title="Share ride link & QR code"
+              >
+                <Share2 className="w-3.5 h-3.5 text-amber-600" />
+                Share
+              </button>
+            )}
             <button
               type="button"
               onClick={() => downloadEventGpx(event)}
@@ -507,6 +752,25 @@ export function EventDetailModal({
                 <div className="grid grid-cols-2 gap-2">
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      Sport
+                    </label>
+                    <select
+                      value={editActivityType}
+                      onChange={(e) => setEditActivityType(e.target.value as ActivityType)}
+                      className="w-full min-h-[38px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                    >
+                      <option value="Cycling">Cycling</option>
+                      <option value="Hiking">Hiking</option>
+                      <option value="Golf">Golf</option>
+                      <option value="Driving">Driving</option>
+                      <option value="Boating">Boating</option>
+                      <option value="Skiing">Skiing</option>
+                      <option value="Running">Running</option>
+                      <option value="Other Sport">Other Sport</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
                       Region
                     </label>
                     <select
@@ -523,7 +787,7 @@ export function EventDetailModal({
                   </div>
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                      Riders
+                      Participants
                     </label>
                     <input
                       type="number"
@@ -547,6 +811,74 @@ export function EventDetailModal({
                   className="w-full rounded-lg border border-slate-300 bg-white p-2.5 text-xs"
                 />
               </div>
+
+              <div className="rounded-lg border border-slate-200 bg-white p-3 space-y-2.5">
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={includeEditWellness}
+                    onChange={(e) => setIncludeEditWellness(e.target.checked)}
+                    className="rounded border-slate-300"
+                  />
+                  Include Work-Life Recharge Check-In
+                </label>
+                {includeEditWellness && (
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        Stress Reset (1-5)
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={5}
+                        value={editStressReset}
+                        onChange={(e) => setEditStressReset(Number(e.target.value))}
+                        className="w-full min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        Joy &amp; Social (1-5)
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={5}
+                        value={editJoyScore}
+                        onChange={(e) => setEditJoyScore(Number(e.target.value))}
+                        className="w-full min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        Monday Ready (1-5)
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={5}
+                        value={editMondayReadiness}
+                        onChange={(e) => setEditMondayReadiness(Number(e.target.value))}
+                        className="w-full min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        Reflection
+                      </label>
+                      <input
+                        type="text"
+                        value={editWellnessNote}
+                        onChange={(e) => setEditWellnessNote(e.target.value)}
+                        placeholder="Optional note..."
+                        className="w-full min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
               <div className="flex justify-end gap-2">
                 <button
                   type="button"
@@ -602,16 +934,254 @@ export function EventDetailModal({
             />
             <div className="rounded-xl border border-slate-200 bg-white p-4">
               <h3 className="text-xs font-semibold text-slate-700 mb-2">
-                Route Elevation Profile
+                Route Elevation &amp; Heart Rate Profile
               </h3>
               <ElevationProfileChart samples={event.elevationProfile} height={145} />
             </div>
           </div>
 
+          {/* Wearable Biometrics & Elevation Correlation */}
+          {(event.avgHeartRateBpm !== undefined ||
+            event.avgSystolicMmHg !== undefined ||
+            (event.biometricSamples?.length ?? 0) > 0 ||
+            isOwner) && (
+            <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 inline-flex items-center gap-2">
+                    <Heart className="w-4 h-4 text-rose-600" />
+                    Wearable Biometrics &amp; Elevation Correlation
+                  </h3>
+                  <p className="text-[11px] font-mono text-slate-500 mt-0.5">
+                    Linked to GPS coordinates &amp; altitude
+                  </p>
+                </div>
+
+                {isOwner && (
+                  <div className="flex items-center gap-2">
+                    <input
+                      ref={csvAttachInputRef}
+                      type="file"
+                      accept=".csv,.txt,text/csv"
+                      onChange={(e) => void handleAttachBiometricsCsv(e)}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      disabled={attachingCsv}
+                      onClick={() => csvAttachInputRef.current?.click()}
+                      className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-800 hover:bg-slate-50 inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50"
+                    >
+                      <Upload className="w-3.5 h-3.5 text-rose-600" />
+                      {attachingCsv ? 'Importing CSV...' : 'Import Watch / BP CSV'}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {event.avgHeartRateBpm !== undefined ||
+              event.avgSystolicMmHg !== undefined ||
+              (event.biometricSamples?.length ?? 0) > 0 ? (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                  <div>
+                    <p className="text-[11px] text-slate-500">Avg Heart Rate</p>
+                    <p className="text-base font-bold font-mono text-rose-700 tabular-nums">
+                      {event.avgHeartRateBpm !== undefined ? `${event.avgHeartRateBpm} bpm` : '—'}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] text-slate-500">Peak Heart Rate</p>
+                    <p className="text-base font-bold font-mono text-slate-900 tabular-nums">
+                      {event.maxHeartRateBpm !== undefined ? `${event.maxHeartRateBpm} bpm` : '—'}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] text-slate-500">Avg Blood Pressure</p>
+                    <p className="text-base font-bold font-mono text-slate-900 tabular-nums">
+                      {event.avgSystolicMmHg !== undefined && event.avgDiastolicMmHg !== undefined
+                        ? `${event.avgSystolicMmHg}/${event.avgDiastolicMmHg} mmHg`
+                        : '—'}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] text-slate-500">Logged Readings</p>
+                    <p className="text-base font-bold font-mono text-slate-900 tabular-nums">
+                      {event.biometricSamples?.length ?? 0} check-ins
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <p className="text-xs text-slate-500">
+                  No wearable biometrics attached yet. Import an Apple Watch HR or Omron blood pressure CSV to map heart rate and BP onto this session&apos;s elevation chart.
+                </p>
+              )}
+
+              {event.biometricSamples && event.biometricSamples.length > 0 && (
+                <div className="overflow-x-auto border-t border-slate-100 pt-3">
+                  <table className="w-full text-left text-xs font-mono tabular-nums">
+                    <thead>
+                      <tr className="text-[11px] text-slate-500 border-b border-slate-200">
+                        <th className="py-1.5 pr-3 font-semibold">Mile</th>
+                        <th className="py-1.5 pr-3 font-semibold">Elevation</th>
+                        <th className="py-1.5 pr-3 font-semibold">Heart Rate</th>
+                        <th className="py-1.5 pr-3 font-semibold">Blood Pressure</th>
+                        <th className="py-1.5 pr-3 font-semibold">GPS</th>
+                        <th className="py-1.5 font-semibold font-sans">Note / Source</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 text-slate-700">
+                      {event.biometricSamples.slice(0, 20).map((bio, idx) => (
+                        <tr key={`${bio.timestamp}-${idx}`}>
+                          <td className="py-1.5 pr-3">{(bio.distanceMi ?? 0).toFixed(1)} mi</td>
+                          <td className="py-1.5 pr-3 text-amber-700">
+                            {bio.elevationFt.toLocaleString()} ft
+                          </td>
+                          <td className="py-1.5 pr-3 text-rose-700">
+                            {bio.heartRateBpm !== undefined ? `${bio.heartRateBpm} bpm` : '—'}
+                          </td>
+                          <td className="py-1.5 pr-3">
+                            {bio.systolicMmHg !== undefined && bio.diastolicMmHg !== undefined
+                              ? `${bio.systolicMmHg}/${bio.diastolicMmHg} mmHg`
+                              : '—'}
+                          </td>
+                          <td className="py-1.5 pr-3 text-slate-500">
+                            {bio.lat.toFixed(4)}, {bio.lng.toFixed(4)}
+                          </td>
+                          <td className="py-1.5 font-sans text-slate-600">
+                            {bio.note || bio.source || 'Wearable'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Work-Life Recharge Check-In */}
+          {event.wellnessCheckIn && (
+            <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-slate-900 inline-flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-emerald-600" />
+                  Work-Life Recharge Check-In
+                </h3>
+                <span className="text-[11px] font-mono text-slate-500">
+                  Weekend recovery pulse
+                </span>
+              </div>
+              <div className="grid grid-cols-3 divide-x divide-slate-200 rounded-lg bg-slate-50 p-3">
+                <div className="pr-3">
+                  <p className="text-[11px] text-slate-500">Stress Reset</p>
+                  <p className="text-base font-bold font-mono text-slate-900 tabular-nums">
+                    {event.wellnessCheckIn.stressReset}/5
+                  </p>
+                </div>
+                <div className="px-3">
+                  <p className="text-[11px] text-slate-500">Joy &amp; Social</p>
+                  <p className="text-base font-bold font-mono text-amber-700 tabular-nums">
+                    {event.wellnessCheckIn.joyScore}/5
+                  </p>
+                </div>
+                <div className="pl-3">
+                  <p className="text-[11px] text-slate-500">Monday Ready</p>
+                  <p className="text-base font-bold font-mono text-emerald-700 tabular-nums">
+                    {event.wellnessCheckIn.mondayReadiness}/5
+                  </p>
+                </div>
+              </div>
+              {event.wellnessCheckIn.note && (
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  &ldquo;{event.wellnessCheckIn.note}&rdquo;
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* Weekend Memory Photos */}
+          {((event.photos?.length ?? 0) > 0 || isOwner) && (
+            <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 inline-flex items-center gap-2">
+                    <Camera className="w-4 h-4 text-amber-600" />
+                    Weekend Memory Photos
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Attach up to 6 crew photos ({event.photos?.length ?? 0}/6). Photos appear in the closing collage when generating the recap video.
+                  </p>
+                </div>
+              </div>
+
+              {(event.photos?.length ?? 0) > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  {event.photos!.map((photo) => (
+                    <div
+                      key={photo.id}
+                      className="group relative overflow-hidden rounded-xl border border-slate-200 bg-slate-50"
+                    >
+                      <img
+                        src={photo.dataUrl}
+                        alt={photo.caption || `${event.routeName} weekend memory`}
+                        className="aspect-video w-full object-cover"
+                      />
+                      {isOwner && (
+                        <button
+                          type="button"
+                          disabled={uploadingPhoto}
+                          onClick={() => void handleDeleteMemoryPhoto(photo.id)}
+                          aria-label="Remove memory photo"
+                          className="absolute top-2 right-2 min-h-[28px] min-w-[28px] rounded-lg bg-slate-900/75 text-white hover:bg-red-600 inline-flex items-center justify-center transition-colors"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      {photo.caption && (
+                        <p className="px-3 py-2 text-xs text-slate-700 truncate">
+                          {photo.caption}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {isOwner && (event.photos?.length ?? 0) < 6 && (
+                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+                  <input
+                    type="text"
+                    maxLength={120}
+                    value={photoCaption}
+                    onChange={(e) => setPhotoCaption(e.target.value)}
+                    placeholder="Optional caption (e.g. Summit coffee stop with the crew)"
+                    className="flex-1 min-w-[210px] min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 text-xs"
+                  />
+                  <input
+                    ref={photoInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    onChange={(e) => void handleAddMemoryPhoto(e)}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    disabled={uploadingPhoto}
+                    onClick={() => photoInputRef.current?.click()}
+                    className="min-h-[38px] rounded-lg bg-slate-900 px-3.5 text-xs font-semibold text-white hover:bg-slate-800 inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50"
+                  >
+                    <Camera className="w-3.5 h-3.5" />
+                    {uploadingPhoto ? 'Saving Photo...' : 'Add Memory Photo'}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Event Notes & Top Climbers */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="rounded-xl border border-slate-200 p-4">
-              <h3 className="text-xs font-semibold text-slate-700">Saturday Notes</h3>
+              <h3 className="text-xs font-semibold text-slate-700">Weekend Notes</h3>
               <p className="mt-1.5 text-sm text-slate-600 leading-relaxed">
                 {event.notes}
               </p>
@@ -624,7 +1194,7 @@ export function EventDetailModal({
 
             <div className="rounded-xl border border-slate-200 p-4">
               <h3 className="text-xs font-semibold text-slate-700">
-                Top Climbers on This Ride
+                Top Climbers on This Session
               </h3>
               <div className="mt-2 divide-y divide-slate-100">
                 {event.topClimbers.length > 0 ? (
@@ -643,7 +1213,7 @@ export function EventDetailModal({
                   ))
                 ) : (
                   <p className="text-xs text-slate-500 mt-1">
-                    Open group ride · {event.riderCount} participants
+                    Open weekend crew · {event.riderCount} participants
                   </p>
                 )}
               </div>
@@ -704,6 +1274,26 @@ export function EventDetailModal({
                   : videoUrl
                     ? 'Regenerate Recap Video'
                     : 'Generate Recap Video'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  try {
+                    downloadEventSummaryPng(event);
+                    setStatusMessage('Weekend Session Summary PNG card downloaded.');
+                  } catch (err) {
+                    setErrorMessage(
+                      err instanceof Error
+                        ? err.message
+                        : 'Could not generate summary PNG.'
+                    );
+                  }
+                }}
+                className="min-h-[42px] rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 inline-flex items-center gap-2"
+              >
+                <ImageDown className="w-4 h-4 text-amber-600" />
+                Summary Card (PNG)
               </button>
 
               {videoUrl && (

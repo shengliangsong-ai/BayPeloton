@@ -1,13 +1,17 @@
 import express from 'express';
 import fs from 'fs';
+import http from 'http';
 import path from 'path';
 import {fileURLToPath} from 'url';
 import dotenv from 'dotenv';
 import {createServer as createViteServer} from 'vite';
 import {
+  buildMultiSportSeedEvents,
+  buildMultiSportSeedRoutes,
   buildSeedEvents,
   buildSeedRiders,
   buildSeedRoutes,
+  inferSeedFavoriteSport,
 } from './server/seedData.ts';
 import {
   assertSafeFederationTarget,
@@ -21,9 +25,14 @@ import {
   verifyOwnerToken,
 } from './server/security.ts';
 import type {
+  ActivityType,
   BayAreaRegion,
+  BiometricSample,
   ClubSummary,
   CyclingRoute,
+  ElevationSample,
+  EventPhoto,
+  MeetupRsvp,
   NextSaturdayRide,
   OwnerAuthStatus,
   OwnerProfile,
@@ -34,6 +43,7 @@ import type {
   TeammateEventPreview,
   TeammateNode,
   TeammateRoutePreview,
+  WellnessCheckIn,
 } from './src/types/cycling.ts';
 
 dotenv.config();
@@ -48,6 +58,8 @@ const RIDERS_FILE = path.resolve(DATA_DIR, 'riders.json');
 const OWNER_AUTH_FILE = path.resolve(DATA_DIR, 'owner-auth.json');
 const OWNER_PROFILE_FILE = path.resolve(DATA_DIR, 'owner-profile.json');
 const TEAMMATES_FILE = path.resolve(DATA_DIR, 'teammates.json');
+const RSVPS_FILE = path.resolve(DATA_DIR, 'rsvps.json');
+const MULTISPORT_SEED_FLAG = path.resolve(DATA_DIR, '.multisport-seeded-v2.flag');
 
 const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]{1,100}$/;
 
@@ -81,6 +93,167 @@ function isValidYouTubeUrl(url: string): boolean {
   }
 }
 
+const ALLOWED_ACTIVITY_TYPES = new Set<ActivityType>([
+  'Cycling',
+  'Hiking',
+  'Golf',
+  'Driving',
+  'Boating',
+  'Skiing',
+  'Running',
+  'Other Sport',
+]);
+
+function sanitizeActivityType(raw: unknown): ActivityType {
+  if (typeof raw === 'string' && ALLOWED_ACTIVITY_TYPES.has(raw as ActivityType)) {
+    return raw as ActivityType;
+  }
+  return 'Cycling';
+}
+
+function sanitizeOptionalNumber(
+  raw: unknown,
+  min: number,
+  max: number
+): number | undefined {
+  if (raw === null || raw === undefined || raw === '') return undefined;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return undefined;
+  return Math.round(Math.max(min, Math.min(max, n)));
+}
+
+function sanitizeElevationProfile(raw: unknown): ElevationSample[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ElevationSample[] = [];
+  for (const s of raw.slice(0, 512)) {
+    if (!s || typeof s !== 'object') continue;
+    const item = s as Partial<ElevationSample>;
+    if (
+      !Number.isFinite(Number(item.distanceMi)) ||
+      !Number.isFinite(Number(item.elevationFt)) ||
+      !Number.isFinite(Number(item.lat)) ||
+      !Number.isFinite(Number(item.lng))
+    ) {
+      continue;
+    }
+    const hr = sanitizeOptionalNumber(item.heartRateBpm, 30, 240);
+    const grade =
+      item.gradePct != null && Number.isFinite(Number(item.gradePct))
+        ? Number(Math.max(-35, Math.min(35, Number(item.gradePct))).toFixed(1))
+        : undefined;
+    out.push({
+      distanceMi: Number(Number(item.distanceMi).toFixed(2)),
+      elevationFt: Math.round(Number(item.elevationFt)),
+      lat: Number(item.lat),
+      lng: Number(item.lng),
+      ...(grade !== undefined ? {gradePct: grade} : {}),
+      ...(hr !== undefined ? {heartRateBpm: hr} : {}),
+    });
+  }
+  return out;
+}
+
+function sanitizeBiometricSamples(raw: unknown): BiometricSample[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const out: BiometricSample[] = [];
+  for (const item of raw.slice(0, 250)) {
+    if (!item || typeof item !== 'object') continue;
+    const s = item as Partial<BiometricSample>;
+    const lat = Number(s.lat);
+    const lng = Number(s.lng);
+    if (
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lng) ||
+      lat < -90 ||
+      lat > 90 ||
+      lng < -180 ||
+      lng > 180
+    ) {
+      continue;
+    }
+    const hr = sanitizeOptionalNumber(s.heartRateBpm, 30, 240);
+    const sys = sanitizeOptionalNumber(s.systolicMmHg, 60, 260);
+    const dia = sanitizeOptionalNumber(s.diastolicMmHg, 35, 160);
+    if (hr === undefined && sys === undefined && dia === undefined) {
+      continue;
+    }
+    const elev = Number.isFinite(Number(s.elevationFt))
+      ? Math.round(Number(s.elevationFt))
+      : 0;
+    const dist =
+      s.distanceMi != null && Number.isFinite(Number(s.distanceMi))
+        ? Number(Number(s.distanceMi).toFixed(2))
+        : undefined;
+    out.push({
+      timestamp: String(s.timestamp ?? new Date().toISOString()).slice(0, 40),
+      lat,
+      lng,
+      elevationFt: elev,
+      ...(dist !== undefined ? {distanceMi: dist} : {}),
+      ...(hr !== undefined ? {heartRateBpm: hr} : {}),
+      ...(sys !== undefined ? {systolicMmHg: sys} : {}),
+      ...(dia !== undefined ? {diastolicMmHg: dia} : {}),
+      ...(s.source ? {source: String(s.source).slice(0, 50)} : {}),
+      ...(s.note ? {note: String(s.note).slice(0, 120)} : {}),
+    });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function sanitizeWellnessCheckIn(raw: unknown): WellnessCheckIn | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Partial<WellnessCheckIn>;
+  const stressReset = sanitizeOptionalNumber(obj.stressReset, 1, 5);
+  const joyScore = sanitizeOptionalNumber(obj.joyScore, 1, 5);
+  const mondayReadiness = sanitizeOptionalNumber(obj.mondayReadiness, 1, 5);
+  if (
+    stressReset === undefined &&
+    joyScore === undefined &&
+    mondayReadiness === undefined
+  ) {
+    return undefined;
+  }
+  const note = obj.note ? String(obj.note).trim().slice(0, 240) : undefined;
+  return {
+    stressReset: stressReset ?? 4,
+    joyScore: joyScore ?? 4,
+    mondayReadiness: mondayReadiness ?? 4,
+    ...(note ? {note} : {}),
+  };
+}
+
+const SAFE_PHOTO_DATA_URL_REGEX =
+  /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i;
+
+function sanitizeEventPhotos(raw: unknown): EventPhoto[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const out: EventPhoto[] = [];
+  for (let i = 0; i < Math.min(6, raw.length); i++) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object') continue;
+    const p = item as Partial<EventPhoto>;
+    const dataUrl = typeof p.dataUrl === 'string' ? p.dataUrl.trim() : '';
+    if (
+      !dataUrl ||
+      dataUrl.length > 500_000 ||
+      !SAFE_PHOTO_DATA_URL_REGEX.test(dataUrl)
+    ) {
+      continue;
+    }
+    const rawId = typeof p.id === 'string' ? p.id.trim() : '';
+    const id = isSafeId(rawId) ? rawId : `photo-${Date.now()}-${i}`;
+    const caption = p.caption ? String(p.caption).trim().slice(0, 120) : undefined;
+    const takenAt = p.takenAt ? String(p.takenAt).trim().slice(0, 40) : undefined;
+    out.push({
+      id,
+      dataUrl,
+      ...(caption ? {caption} : {}),
+      ...(takenAt ? {takenAt} : {}),
+    });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 function extractYouTubeId(url: string): string | undefined {
   try {
     const parsed = new URL(url);
@@ -103,6 +276,17 @@ function ensureSeededStorage() {
     fs.writeFileSync(RIDERS_FILE, JSON.stringify(riders, null, 2), 'utf8');
   } else {
     riders = JSON.parse(fs.readFileSync(RIDERS_FILE, 'utf8')) as RiderMember[];
+    let ridersChanged = false;
+    riders = riders.map((r, idx) => {
+      if (!r.favoriteSport) {
+        ridersChanged = true;
+        return {...r, favoriteSport: inferSeedFavoriteSport(idx)};
+      }
+      return r;
+    });
+    if (ridersChanged) {
+      fs.writeFileSync(RIDERS_FILE, JSON.stringify(riders, null, 2), 'utf8');
+    }
   }
 
   const existingRouteFiles = fs
@@ -137,18 +321,38 @@ function ensureSeededStorage() {
         fs.writeFileSync(target, JSON.stringify(ev, null, 2), 'utf8');
       }
     }
+    fs.writeFileSync(MULTISPORT_SEED_FLAG, new Date().toISOString(), 'utf8');
+  } else if (!fs.existsSync(MULTISPORT_SEED_FLAG)) {
+    // One-time upgrade: seed starter routes & completed sessions across Hiking, Golf, Driving, Boating, Skiing, Running
+    const starterRoutes = buildMultiSportSeedRoutes();
+    for (const sr of starterRoutes) {
+      const target = resolveInside(ROUTES_DIR, `${sr.id}.json`);
+      if (target && !fs.existsSync(target)) {
+        fs.writeFileSync(target, JSON.stringify(sr, null, 2), 'utf8');
+        routes.push(sr);
+      }
+    }
+    const starterEvents = buildMultiSportSeedEvents(routes, riders);
+    for (const sev of starterEvents) {
+      const target = resolveInside(EVENTS_DIR, `${sev.id}.json`);
+      if (target && !fs.existsSync(target)) {
+        fs.writeFileSync(target, JSON.stringify(sev, null, 2), 'utf8');
+      }
+    }
+    fs.writeFileSync(MULTISPORT_SEED_FLAG, new Date().toISOString(), 'utf8');
   }
+
   if (!fs.existsSync(OWNER_PROFILE_FILE)) {
     const defaultProfile: OwnerProfile = {
-      siteTitle: 'Bay Peloton — Personal Rider Node',
-      ownerName: 'Bay Area Saturday Rider',
+      siteTitle: 'Weekend Pulse — Personal Crew Node',
+      ownerName: 'Weekend Crew Explorer',
       city: 'San Francisco',
       paceGroup: 'B-Tempo (15-17 mph)',
-      bike: 'Road / Endurance Bike',
+      bike: 'Multi-Sport Gear',
       publicAppUrl: process.env.APP_URL?.trim() || '',
       githubRepoUrl: process.env.GITHUB_REPO_URL?.trim() || '',
-      groupName: 'Bay Area Saturday Peloton',
-      bio: 'Saturday morning 25–30 mi Bay Area rides with GPS elevation logs and YouTube video recaps.',
+      groupName: 'Weekend Pulse Social Crew',
+      bio: 'Recharging every weekend through outdoor team sports, elevation climbs, and wearable heart-rate & blood-pressure balance.',
       updatedAt: new Date().toISOString(),
     };
     fs.writeFileSync(
@@ -160,6 +364,28 @@ function ensureSeededStorage() {
 
   if (!fs.existsSync(TEAMMATES_FILE)) {
     fs.writeFileSync(TEAMMATES_FILE, JSON.stringify([], null, 2), 'utf8');
+  }
+
+  if (!fs.existsSync(RSVPS_FILE)) {
+    const starterRsvps: MeetupRsvp[] = [
+      {
+        id: 'rsvp-seed-1',
+        meetupKey: '2026-12-19-marin-headlands-hawk-hill',
+        name: 'Marcus Chen',
+        activityType: 'Cycling',
+        note: 'Leading B-Tempo group + espresso stop in Mill Valley.',
+        createdAt: '2026-12-12T16:10:00.000Z',
+      },
+      {
+        id: 'rsvp-seed-2',
+        meetupKey: '2026-12-19-marin-headlands-hawk-hill',
+        name: 'Maya Lin',
+        activityType: 'Hiking',
+        note: 'Joining at Sausalito overlook for morning warm-up.',
+        createdAt: '2026-12-12T17:25:00.000Z',
+      },
+    ];
+    fs.writeFileSync(RSVPS_FILE, JSON.stringify(starterRsvps, null, 2), 'utf8');
   }
 }
 
@@ -219,6 +445,32 @@ function readTeammates(): TeammateNode[] {
 
 function writeTeammates(teammates: TeammateNode[]) {
   fs.writeFileSync(TEAMMATES_FILE, JSON.stringify(teammates, null, 2), 'utf8');
+}
+
+function readRsvps(): MeetupRsvp[] {
+  if (!fs.existsSync(RSVPS_FILE)) return [];
+  return (JSON.parse(fs.readFileSync(RSVPS_FILE, 'utf8')) as MeetupRsvp[]).sort(
+    (a, b) => b.createdAt.localeCompare(a.createdAt)
+  );
+}
+
+function writeRsvps(rsvps: MeetupRsvp[]) {
+  fs.writeFileSync(RSVPS_FILE, JSON.stringify(rsvps, null, 2), 'utf8');
+}
+
+const rsvpIpHits = new Map<string, number[]>();
+
+function isRsvpRateLimited(ipKey: string): boolean {
+  const now = Date.now();
+  const windowMs = 15 * 60 * 1000;
+  const recent = (rsvpIpHits.get(ipKey) ?? []).filter((t) => now - t < windowMs);
+  if (recent.length >= 20) {
+    rsvpIpHits.set(ipKey, recent);
+    return true;
+  }
+  recent.push(now);
+  rsvpIpHits.set(ipKey, recent);
+  return false;
 }
 
 async function startServer() {
@@ -375,6 +627,7 @@ async function startServer() {
     const recentEvents: TeammateEventPreview[] = events.slice(0, 12).map((e) => ({
       id: e.id,
       title: e.title,
+      activityType: sanitizeActivityType(e.activityType),
       date: e.date,
       region: e.region,
       distanceMi: e.distanceMi,
@@ -387,6 +640,7 @@ async function startServer() {
       .map((r) => ({
         id: r.id,
         name: r.name,
+        activityType: sanitizeActivityType(r.activityType),
         region: r.region,
         meetupSpot: r.meetupSpot,
         distanceMi: r.distanceMi,
@@ -412,6 +666,82 @@ async function startServer() {
     res.json(payload);
   });
 
+  app.get('/api/rsvps', (req, res) => {
+    const meetupKey = String(req.query.meetupKey ?? '').trim();
+    let list = readRsvps();
+    if (meetupKey) {
+      list = list.filter((r) => r.meetupKey === meetupKey);
+    }
+    res.json(list);
+  });
+
+  app.post('/api/rsvps', (req, res) => {
+    const ipKey = req.ip || req.socket.remoteAddress || 'local';
+    if (isRsvpRateLimited(ipKey)) {
+      res.status(429).json({
+        error: 'Too many RSVP submissions. Please wait a few minutes and try again.',
+      });
+      return;
+    }
+
+    const body = req.body as Partial<MeetupRsvp>;
+    const meetupKey = String(body.meetupKey ?? '').trim();
+    const name = String(body.name ?? '').trim().slice(0, 50);
+    const activityType = sanitizeActivityType(body.activityType);
+    const note = body.note ? String(body.note).trim().slice(0, 140) : undefined;
+
+    if (!isSafeId(meetupKey)) {
+      res.status(400).json({error: 'Invalid meetup identifier.'});
+      return;
+    }
+    if (name.length < 2) {
+      res.status(400).json({error: 'Please enter your name (at least 2 characters).'});
+      return;
+    }
+
+    const rsvps = readRsvps();
+    const sameMeetup = rsvps.filter((r) => r.meetupKey === meetupKey);
+    if (sameMeetup.length >= 120) {
+      res.status(400).json({error: 'This meetup RSVP list has reached capacity.'});
+      return;
+    }
+    if (
+      sameMeetup.some((r) => r.name.toLowerCase() === name.toLowerCase())
+    ) {
+      res.status(409).json({error: `${name} is already on the RSVP list for this meetup.`});
+      return;
+    }
+
+    const created: MeetupRsvp = {
+      id: `rsvp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      meetupKey,
+      name,
+      activityType,
+      ...(note ? {note} : {}),
+      createdAt: new Date().toISOString(),
+    };
+
+    const next = [created, ...rsvps].slice(0, 500);
+    writeRsvps(next);
+    res.status(201).json(created);
+  });
+
+  app.delete('/api/rsvps/:id', requireOwner, (req, res) => {
+    const id = req.params.id;
+    if (!isSafeId(id)) {
+      res.status(400).json({error: 'Invalid RSVP ID'});
+      return;
+    }
+    const rsvps = readRsvps();
+    const next = rsvps.filter((r) => r.id !== id);
+    if (next.length === rsvps.length) {
+      res.status(404).json({error: 'RSVP not found'});
+      return;
+    }
+    writeRsvps(next);
+    res.json({deleted: true, id});
+  });
+
   app.get('/api/backup', requireOwner, (_req, res) => {
     const backup = {
       schema: 'bay-peloton-backup-v1',
@@ -421,6 +751,7 @@ async function startServer() {
       events: readAllEvents(),
       riders: readAllRiders(),
       teammates: readTeammates(),
+      rsvps: readRsvps(),
     };
     const dateStamp = new Date().toISOString().slice(0, 10);
     res.setHeader(
@@ -438,6 +769,7 @@ async function startServer() {
       events?: RideEvent[];
       riders?: RiderMember[];
       teammates?: TeammateNode[];
+      rsvps?: MeetupRsvp[];
     };
 
     if (!body || body.schema !== 'bay-peloton-backup-v1') {
@@ -458,6 +790,7 @@ async function startServer() {
         const cleanRoute: CyclingRoute = {
           id: r.id,
           name: String(r.name).slice(0, 100),
+          activityType: sanitizeActivityType(r.activityType),
           region: (r.region ?? 'Marin') as BayAreaRegion,
           meetupSpot: String(r.meetupSpot ?? 'Bay Area Trailhead').slice(0, 100),
           distanceMi: Number(r.distanceMi ?? 25),
@@ -468,7 +801,7 @@ async function startServer() {
           coverImage: r.coverImage ?? '/src/assets/images/bay_area_hero_ride_1797142446172.jpg',
           waypoints: Array.isArray(r.waypoints) ? r.waypoints.slice(0, 12) : [],
           path: r.path.slice(0, 2000),
-          elevationProfile: Array.isArray(r.elevationProfile) ? r.elevationProfile.slice(0, 512) : [],
+          elevationProfile: sanitizeElevationProfile(r.elevationProfile),
           createdAt: String(r.createdAt ?? new Date().toISOString()),
           createdBy: String(r.createdBy ?? 'Club Member').slice(0, 60),
         };
@@ -487,9 +820,17 @@ async function startServer() {
         if (!target) continue;
         const youtubeUrl =
           ev.youtubeUrl && isValidYouTubeUrl(ev.youtubeUrl) ? ev.youtubeUrl : undefined;
+        const avgHeartRateBpm = sanitizeOptionalNumber(ev.avgHeartRateBpm, 30, 240);
+        const maxHeartRateBpm = sanitizeOptionalNumber(ev.maxHeartRateBpm, 30, 240);
+        const avgSystolicMmHg = sanitizeOptionalNumber(ev.avgSystolicMmHg, 60, 260);
+        const avgDiastolicMmHg = sanitizeOptionalNumber(ev.avgDiastolicMmHg, 35, 160);
+        const biometricSamples = sanitizeBiometricSamples(ev.biometricSamples);
+        const wellnessCheckIn = sanitizeWellnessCheckIn(ev.wellnessCheckIn);
+        const photos = sanitizeEventPhotos(ev.photos);
         const cleanEvent: RideEvent = {
           id: ev.id,
           title: String(ev.title).slice(0, 120),
+          activityType: sanitizeActivityType(ev.activityType),
           date: String(ev.date).slice(0, 10),
           startTime: String(ev.startTime ?? '07:30 AM').slice(0, 20),
           region: (ev.region ?? 'Marin') as BayAreaRegion,
@@ -507,7 +848,14 @@ async function startServer() {
           youtubeVideoId: youtubeUrl ? extractYouTubeId(youtubeUrl) : undefined,
           youtubeTitle: ev.youtubeTitle ? String(ev.youtubeTitle).slice(0, 120) : undefined,
           path: Array.isArray(ev.path) ? ev.path.slice(0, 3000) : [],
-          elevationProfile: Array.isArray(ev.elevationProfile) ? ev.elevationProfile.slice(0, 512) : [],
+          elevationProfile: sanitizeElevationProfile(ev.elevationProfile),
+          ...(avgHeartRateBpm !== undefined ? {avgHeartRateBpm} : {}),
+          ...(maxHeartRateBpm !== undefined ? {maxHeartRateBpm} : {}),
+          ...(avgSystolicMmHg !== undefined ? {avgSystolicMmHg} : {}),
+          ...(avgDiastolicMmHg !== undefined ? {avgDiastolicMmHg} : {}),
+          ...(biometricSamples ? {biometricSamples} : {}),
+          ...(wellnessCheckIn ? {wellnessCheckIn} : {}),
+          ...(photos ? {photos} : {}),
           coverImage: ev.coverImage ?? '/src/assets/images/bay_area_hero_ride_1797142446172.jpg',
           status: ev.status === 'upcoming' ? 'upcoming' : 'completed',
           recordedBy: ev.recordedBy ? String(ev.recordedBy).slice(0, 60) : undefined,
@@ -528,6 +876,7 @@ async function startServer() {
           initials: String(r.initials ?? 'BP').slice(0, 4),
           city: String(r.city ?? 'San Francisco').slice(0, 60),
           paceGroup: (r.paceGroup ?? 'B-Tempo (15-17 mph)') as PaceGroup,
+          favoriteSport: r.favoriteSport ? sanitizeActivityType(r.favoriteSport) : 'Cycling',
           bike: String(r.bike ?? 'Road Bike').slice(0, 80),
           totalDistanceMi: Number(r.totalDistanceMi ?? 0),
           totalElevationFt: Math.round(Number(r.totalElevationFt ?? 0)),
@@ -740,6 +1089,7 @@ async function startServer() {
         ? data.recentEvents.slice(0, 8).map((ev, eIdx) => ({
             id: String(ev.id ?? `ev-${eIdx}`).slice(0, 80),
             title: String(ev.title ?? 'Saturday Ride').slice(0, 120),
+            activityType: sanitizeActivityType(ev.activityType),
             date: String(ev.date ?? '').slice(0, 10),
             region: (ev.region ?? 'Marin') as BayAreaRegion,
             distanceMi: Number(ev.distanceMi ?? 0),
@@ -755,6 +1105,7 @@ async function startServer() {
         ? data.routes.slice(0, 12).map((rt, rIdx) => ({
             id: String(rt.id ?? `rt-${rIdx}`).slice(0, 100),
             name: String(rt.name ?? 'Bay Area Route').slice(0, 100),
+            activityType: sanitizeActivityType(rt.activityType),
             region: (rt.region ?? 'Marin') as BayAreaRegion,
             meetupSpot: String(rt.meetupSpot ?? 'Bay Area').slice(0, 100),
             distanceMi: Number(rt.distanceMi ?? 25),
@@ -872,6 +1223,7 @@ async function startServer() {
       const cloned: CyclingRoute = {
         id: newId,
         name: String(remote.name).trim().slice(0, 100),
+        activityType: sanitizeActivityType(remote.activityType),
         region: (remote.region ?? 'Marin') as BayAreaRegion,
         meetupSpot: String(remote.meetupSpot ?? 'Bay Area Trailhead').slice(0, 100),
         distanceMi: Number(remote.distanceMi ?? 25),
@@ -900,18 +1252,7 @@ async function startServer() {
               }))
           : [],
         path: safePath,
-        elevationProfile: Array.isArray(remote.elevationProfile)
-          ? remote.elevationProfile
-              .slice(0, 512)
-              .filter(
-                (s) =>
-                  s &&
-                  Number.isFinite(s.distanceMi) &&
-                  Number.isFinite(s.elevationFt) &&
-                  Number.isFinite(s.lat) &&
-                  Number.isFinite(s.lng)
-              )
-          : [],
+        elevationProfile: sanitizeElevationProfile(remote.elevationProfile),
         createdAt: new Date().toISOString(),
         createdBy: `Cloned from ${mate.riderName}`.slice(0, 60),
       };
@@ -992,6 +1333,7 @@ async function startServer() {
       .trim()
       .toLowerCase();
     const group = String(req.query.group ?? 'all');
+    const sport = String(req.query.sport ?? 'all');
     const sort = String(req.query.sort ?? 'distance');
 
     let riders = readAllRiders();
@@ -1001,12 +1343,17 @@ async function startServer() {
         (r) =>
           r.name.toLowerCase().includes(q) ||
           r.city.toLowerCase().includes(q) ||
-          r.bike.toLowerCase().includes(q)
+          r.bike.toLowerCase().includes(q) ||
+          (r.favoriteSport ?? 'Cycling').toLowerCase().includes(q)
       );
     }
 
     if (group !== 'all') {
       riders = riders.filter((r) => r.paceGroup.startsWith(group));
+    }
+
+    if (sport !== 'all') {
+      riders = riders.filter((r) => (r.favoriteSport ?? 'Cycling') === sport);
     }
 
     riders.sort((a, b) => {
@@ -1023,8 +1370,9 @@ async function startServer() {
     const body = req.body as Partial<RiderMember>;
     const name = String(body.name ?? '').trim().slice(0, 80);
     const city = String(body.city ?? 'San Francisco').trim().slice(0, 60);
-    const bike = String(body.bike ?? 'Road Bike').trim().slice(0, 80);
+    const bike = String(body.bike ?? 'Multi-Sport Gear').trim().slice(0, 80);
     const paceGroup = (body.paceGroup ?? 'B-Tempo (15-17 mph)') as PaceGroup;
+    const favoriteSport = sanitizeActivityType(body.favoriteSport);
 
     if (name.length < 2) {
       res.status(400).json({error: 'Rider name must be at least 2 characters.'});
@@ -1044,6 +1392,7 @@ async function startServer() {
       initials,
       city,
       paceGroup,
+      favoriteSport,
       bike,
       totalDistanceMi: 0,
       totalElevationFt: 0,
@@ -1056,6 +1405,99 @@ async function startServer() {
     riders.push(newRider);
     writeRiders(riders);
     res.status(201).json(newRider);
+  });
+
+  const ALLOWED_PACE_GROUPS = new Set<PaceGroup>([
+    'A-Peloton (18+ mph)',
+    'B-Tempo (15-17 mph)',
+    'C-Social (12-14 mph)',
+  ]);
+
+  app.patch('/api/riders/:id', requireOwner, (req, res) => {
+    const id = req.params.id;
+    if (!isSafeId(id)) {
+      res.status(400).json({error: 'Invalid rider ID'});
+      return;
+    }
+
+    const riders = readAllRiders();
+    const idx = riders.findIndex((r) => r.id === id);
+    if (idx === -1) {
+      res.status(404).json({error: 'Rider not found'});
+      return;
+    }
+
+    const existing = riders[idx];
+    const body = req.body as Partial<RiderMember>;
+
+    const nextName =
+      body.name !== undefined
+        ? String(body.name).trim().slice(0, 80)
+        : existing.name;
+    if (nextName.length < 2) {
+      res.status(400).json({error: 'Rider name must be at least 2 characters.'});
+      return;
+    }
+
+    const nextCity =
+      body.city !== undefined
+        ? String(body.city).trim().slice(0, 60) || existing.city
+        : existing.city;
+    const nextBike =
+      body.bike !== undefined
+        ? String(body.bike).trim().slice(0, 80) || existing.bike
+        : existing.bike;
+    const nextSport =
+      body.favoriteSport !== undefined
+        ? sanitizeActivityType(body.favoriteSport)
+        : existing.favoriteSport ?? 'Cycling';
+
+    let nextPace = existing.paceGroup;
+    if (body.paceGroup !== undefined) {
+      if (!ALLOWED_PACE_GROUPS.has(body.paceGroup as PaceGroup)) {
+        res.status(400).json({error: 'Invalid pace group.'});
+        return;
+      }
+      nextPace = body.paceGroup as PaceGroup;
+    }
+
+    const parts = nextName.split(/\s+/).filter(Boolean);
+    const initials =
+      parts.length >= 2
+        ? `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase()
+        : nextName.slice(0, 2).toUpperCase();
+
+    const updated: RiderMember = {
+      ...existing,
+      name: nextName,
+      initials,
+      city: nextCity,
+      bike: nextBike,
+      favoriteSport: nextSport,
+      paceGroup: nextPace,
+    };
+
+    riders[idx] = updated;
+    writeRiders(riders);
+    res.json(updated);
+  });
+
+  app.delete('/api/riders/:id', requireOwner, (req, res) => {
+    const id = req.params.id;
+    if (!isSafeId(id)) {
+      res.status(400).json({error: 'Invalid rider ID'});
+      return;
+    }
+
+    const riders = readAllRiders();
+    const next = riders.filter((r) => r.id !== id);
+    if (next.length === riders.length) {
+      res.status(404).json({error: 'Rider not found'});
+      return;
+    }
+
+    writeRiders(next);
+    res.json({deleted: true, id});
   });
 
   app.get('/api/routes', (_req, res) => {
@@ -1098,19 +1540,18 @@ async function startServer() {
     const route: CyclingRoute = {
       id,
       name,
+      activityType: sanitizeActivityType(body.activityType),
       region: (body.region ?? 'Marin') as BayAreaRegion,
       meetupSpot: String(body.meetupSpot ?? 'Bay Area Trailhead').slice(0, 100),
       distanceMi: Number(body.distanceMi ?? 26.0),
       elevationGainFt: Math.round(Number(body.elevationGainFt ?? 1800)),
       estimatedDurationMin: Math.round(Number(body.estimatedDurationMin ?? 160)),
       difficulty: body.difficulty ?? 'Steady Tempo',
-      description: String(body.description ?? 'Shared Saturday group route.').slice(0, 400),
+      description: String(body.description ?? 'Shared multi-sport route.').slice(0, 400),
       coverImage: '/src/assets/images/bay_area_hero_ride_1797142446172.jpg',
       waypoints: Array.isArray(body.waypoints) ? body.waypoints.slice(0, 12) : [],
       path: body.path.slice(0, 2000),
-      elevationProfile: Array.isArray(body.elevationProfile)
-        ? body.elevationProfile.slice(0, 512)
-        : [],
+      elevationProfile: sanitizeElevationProfile(body.elevationProfile),
       createdAt: new Date().toISOString(),
       createdBy: String(body.createdBy ?? 'Club Member').slice(0, 60),
     };
@@ -1146,6 +1587,9 @@ async function startServer() {
     const updated: CyclingRoute = {
       ...existing,
       name: nextName,
+      activityType: body.activityType
+        ? sanitizeActivityType(body.activityType)
+        : sanitizeActivityType(existing.activityType),
       region: (body.region ?? existing.region) as BayAreaRegion,
       meetupSpot: String(body.meetupSpot ?? existing.meetupSpot).trim().slice(0, 100) || existing.meetupSpot,
       difficulty: body.difficulty ?? existing.difficulty,
@@ -1175,6 +1619,7 @@ async function startServer() {
       .trim()
       .toLowerCase();
     const region = String(req.query.region ?? 'all');
+    const activity = String(req.query.activity ?? 'all');
     const hasVideo = String(req.query.hasVideo ?? 'all');
 
     let events = readAllEvents();
@@ -1185,6 +1630,7 @@ async function startServer() {
           ev.title.toLowerCase().includes(q) ||
           ev.routeName.toLowerCase().includes(q) ||
           ev.region.toLowerCase().includes(q) ||
+          sanitizeActivityType(ev.activityType).toLowerCase().includes(q) ||
           ev.notes.toLowerCase().includes(q) ||
           ev.date.includes(q) ||
           (ev.recordedBy ?? '').toLowerCase().includes(q)
@@ -1193,6 +1639,12 @@ async function startServer() {
 
     if (region !== 'all') {
       events = events.filter((ev) => ev.region === region);
+    }
+
+    if (activity !== 'all') {
+      events = events.filter(
+        (ev) => sanitizeActivityType(ev.activityType) === activity
+      );
     }
 
     if (hasVideo === 'with-video') {
@@ -1263,9 +1715,18 @@ async function startServer() {
         ? body.youtubeUrl
         : undefined;
 
+    const avgHeartRateBpm = sanitizeOptionalNumber(body.avgHeartRateBpm, 30, 240);
+    const maxHeartRateBpm = sanitizeOptionalNumber(body.maxHeartRateBpm, 30, 240);
+    const avgSystolicMmHg = sanitizeOptionalNumber(body.avgSystolicMmHg, 60, 260);
+    const avgDiastolicMmHg = sanitizeOptionalNumber(body.avgDiastolicMmHg, 35, 160);
+    const biometricSamples = sanitizeBiometricSamples(body.biometricSamples);
+    const wellnessCheckIn = sanitizeWellnessCheckIn(body.wellnessCheckIn);
+    const photos = sanitizeEventPhotos(body.photos);
+
     const event: RideEvent = {
       id,
       title,
+      activityType: sanitizeActivityType(body.activityType),
       date,
       startTime: String(body.startTime ?? '07:30 AM').slice(0, 20),
       region: (body.region ?? 'Marin') as BayAreaRegion,
@@ -1289,9 +1750,14 @@ async function startServer() {
         ? String(body.youtubeTitle).slice(0, 120)
         : undefined,
       path: Array.isArray(body.path) ? body.path.slice(0, 3000) : [],
-      elevationProfile: Array.isArray(body.elevationProfile)
-        ? body.elevationProfile.slice(0, 512)
-        : [],
+      elevationProfile: sanitizeElevationProfile(body.elevationProfile),
+      ...(avgHeartRateBpm !== undefined ? {avgHeartRateBpm} : {}),
+      ...(maxHeartRateBpm !== undefined ? {maxHeartRateBpm} : {}),
+      ...(avgSystolicMmHg !== undefined ? {avgSystolicMmHg} : {}),
+      ...(avgDiastolicMmHg !== undefined ? {avgDiastolicMmHg} : {}),
+      ...(biometricSamples ? {biometricSamples} : {}),
+      ...(wellnessCheckIn ? {wellnessCheckIn} : {}),
+      ...(photos ? {photos} : {}),
       coverImage:
         body.coverImage ?? '/src/assets/images/bay_area_hero_ride_1797142446172.jpg',
       status: body.status ?? 'completed',
@@ -1360,9 +1826,18 @@ async function startServer() {
         ? raw.youtubeUrl
         : undefined;
 
+    const avgHeartRateBpm = sanitizeOptionalNumber(raw.avgHeartRateBpm, 30, 240);
+    const maxHeartRateBpm = sanitizeOptionalNumber(raw.maxHeartRateBpm, 30, 240);
+    const avgSystolicMmHg = sanitizeOptionalNumber(raw.avgSystolicMmHg, 60, 260);
+    const avgDiastolicMmHg = sanitizeOptionalNumber(raw.avgDiastolicMmHg, 35, 160);
+    const biometricSamples = sanitizeBiometricSamples(raw.biometricSamples);
+    const wellnessCheckIn = sanitizeWellnessCheckIn(raw.wellnessCheckIn);
+    const photos = sanitizeEventPhotos(raw.photos);
+
     const importedEvent: RideEvent = {
       id: cleanId,
       title: String(raw.title).slice(0, 120),
+      activityType: sanitizeActivityType(raw.activityType),
       date: String(raw.date).slice(0, 10),
       startTime: String(raw.startTime ?? '07:30 AM').slice(0, 20),
       region: (raw.region ?? 'Marin') as BayAreaRegion,
@@ -1380,7 +1855,14 @@ async function startServer() {
       youtubeVideoId: youtubeUrl ? extractYouTubeId(youtubeUrl) : undefined,
       youtubeTitle: raw.youtubeTitle ? String(raw.youtubeTitle).slice(0, 120) : undefined,
       path: Array.isArray(raw.path) ? raw.path.slice(0, 3000) : [],
-      elevationProfile: Array.isArray(raw.elevationProfile) ? raw.elevationProfile.slice(0, 512) : [],
+      elevationProfile: sanitizeElevationProfile(raw.elevationProfile),
+      ...(avgHeartRateBpm !== undefined ? {avgHeartRateBpm} : {}),
+      ...(maxHeartRateBpm !== undefined ? {maxHeartRateBpm} : {}),
+      ...(avgSystolicMmHg !== undefined ? {avgSystolicMmHg} : {}),
+      ...(avgDiastolicMmHg !== undefined ? {avgDiastolicMmHg} : {}),
+      ...(biometricSamples ? {biometricSamples} : {}),
+      ...(wellnessCheckIn ? {wellnessCheckIn} : {}),
+      ...(photos ? {photos} : {}),
       coverImage: '/src/assets/images/bay_area_hero_ride_1797142446172.jpg',
       status: raw.status === 'upcoming' ? 'upcoming' : 'completed',
       recordedBy: String(raw.recordedBy ?? 'Imported Trip JSON').slice(0, 60),
@@ -1438,7 +1920,9 @@ async function startServer() {
       return;
     }
     const existing = JSON.parse(fs.readFileSync(target, 'utf8')) as RideEvent;
-    const body = req.body as Partial<RideEvent>;
+    const body = req.body as Partial<RideEvent> & {
+      wellnessCheckIn?: WellnessCheckIn | null;
+    };
     const nextTitle = String(body.title ?? existing.title).trim().slice(0, 120);
     if (!nextTitle) {
       res.status(400).json({error: 'Event title cannot be empty.'});
@@ -1448,15 +1932,66 @@ async function startServer() {
       body.date && /^\d{4}-\d{2}-\d{2}$/.test(String(body.date).trim())
         ? String(body.date).trim()
         : existing.date;
+
+    const nextWellness =
+      body.wellnessCheckIn === null
+        ? undefined
+        : body.wellnessCheckIn !== undefined
+          ? sanitizeWellnessCheckIn(body.wellnessCheckIn)
+          : existing.wellnessCheckIn;
+
+    const nextPhotos =
+      body.photos !== undefined
+        ? sanitizeEventPhotos(body.photos)
+        : existing.photos;
+
+    const nextBioSamples =
+      body.biometricSamples !== undefined
+        ? sanitizeBiometricSamples(body.biometricSamples)
+        : existing.biometricSamples;
+
+    const nextElevationProfile =
+      body.elevationProfile !== undefined
+        ? sanitizeElevationProfile(body.elevationProfile)
+        : existing.elevationProfile;
+
+    const nextAvgHr =
+      body.avgHeartRateBpm !== undefined
+        ? sanitizeOptionalNumber(body.avgHeartRateBpm, 30, 240)
+        : existing.avgHeartRateBpm;
+    const nextMaxHr =
+      body.maxHeartRateBpm !== undefined
+        ? sanitizeOptionalNumber(body.maxHeartRateBpm, 30, 240)
+        : existing.maxHeartRateBpm;
+    const nextAvgSys =
+      body.avgSystolicMmHg !== undefined
+        ? sanitizeOptionalNumber(body.avgSystolicMmHg, 60, 260)
+        : existing.avgSystolicMmHg;
+    const nextAvgDia =
+      body.avgDiastolicMmHg !== undefined
+        ? sanitizeOptionalNumber(body.avgDiastolicMmHg, 35, 160)
+        : existing.avgDiastolicMmHg;
+
     const updated: RideEvent = {
       ...existing,
       title: nextTitle,
+      activityType: body.activityType
+        ? sanitizeActivityType(body.activityType)
+        : sanitizeActivityType(existing.activityType),
       routeName: String(body.routeName ?? existing.routeName).trim().slice(0, 100) || nextTitle,
       date: nextDate,
       startTime: String(body.startTime ?? existing.startTime).trim().slice(0, 20) || existing.startTime,
       region: (body.region ?? existing.region) as BayAreaRegion,
       riderCount: Math.max(1, Math.round(Number(body.riderCount ?? existing.riderCount))),
       notes: String(body.notes ?? existing.notes).trim().slice(0, 500),
+      elevationProfile: nextElevationProfile,
+      avgHeartRateBpm: nextAvgHr,
+      maxHeartRateBpm: nextMaxHr,
+      avgSystolicMmHg: nextAvgSys,
+      avgDiastolicMmHg: nextAvgDia,
+      biometricSamples: nextBioSamples,
+      wellnessCheckIn: nextWellness,
+      photos: nextPhotos,
     };
     fs.writeFileSync(target, JSON.stringify(updated, null, 2), 'utf8');
     res.json(updated);
@@ -1477,9 +2012,17 @@ async function startServer() {
     res.json({deleted: true, id});
   });
 
+  const httpServer = http.createServer(app);
+
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
-      server: {middlewareMode: true},
+      server: {
+        middlewareMode: true,
+        allowedHosts: true,
+        hmr: process.env.DISABLE_HMR === 'true' ? false : {server: httpServer},
+        ws: {server: httpServer},
+        watch: process.env.DISABLE_HMR === 'true' ? null : undefined,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -1492,7 +2035,7 @@ async function startServer() {
   }
 
   const PORT = Number(process.env.PORT ?? 3000);
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Bay Peloton server running on http://localhost:${PORT}`);
   });
 }

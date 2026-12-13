@@ -1,4 +1,6 @@
 import type {
+  ActivityType,
+  BiometricSample,
   ClubSummary,
   CyclingRoute,
   LatLngPoint,
@@ -23,8 +25,10 @@ export interface DraftLiveTrack {
   id: 'active';
   routeId: string;
   routeName: string;
+  activityType?: ActivityType;
   startedAt: number;
   points: LatLngPoint[];
+  biometricSamples?: BiometricSample[];
 }
 
 export interface OfflineOutboxItem {
@@ -163,8 +167,9 @@ export const idbCache = {
   deleteRoute: (id: string) => deleteOne('routes', id),
   getRoutes: () => getAll<CyclingRoute>('routes'),
 
-  saveRiders: (riders: RiderMember[]) => putAll('riders', riders),
+  saveRiders: (riders: RiderMember[]) => replaceAll('riders', riders),
   saveRider: (rider: RiderMember) => putOne('riders', rider),
+  deleteRider: (id: string) => deleteOne('riders', id),
   getRiders: () => getAll<RiderMember>('riders'),
 
   saveTeammates: (teammates: TeammateNode[]) => replaceAll('teammates', teammates),

@@ -1,22 +1,106 @@
 import {
+  Anchor,
   ArrowRight,
+  Bike,
   CalendarPlus,
+  Car,
+  Check,
+  Compass,
+  Flag,
+  Footprints,
+  HeartPulse,
   MapPin,
   Mountain,
   Play,
+  RotateCw,
   Share2,
+  Snowflake,
+  Sparkles,
+  Timer,
+  Trash2,
+  UserCheck,
 } from 'lucide-react';
-import {useState} from 'react';
+import {useMemo, useState} from 'react';
 import type {
+  ActivityType,
   ClubSummary,
   CyclingRoute,
+  MeetupRsvp,
   NextSaturdayRide,
   OwnerProfile,
   RideEvent,
   RiderMember,
 } from '../types/cycling';
 import {downloadNextRideIcs, formatDuration} from '../services/geoUtils';
+import {ownerFetch} from '../services/ownerSession';
 import {PWAInstallButton} from './PWAInstallButton';
+
+interface SportCardMeta {
+  id: ActivityType;
+  subtitle: string;
+  routingEngine: string;
+  telemetryNote: string;
+  icon: typeof Bike;
+}
+
+const SPORT_FLASHCARDS: SportCardMeta[] = [
+  {
+    id: 'Cycling',
+    subtitle: 'Weekend Group Loops & Coffee Stops',
+    routingEngine: 'Google Maps BICYCLING · 96-sample elevation',
+    telemetryNote: 'Live BLE Heart Rate + BP check-ins + social pace',
+    icon: Bike,
+  },
+  {
+    id: 'Hiking',
+    subtitle: 'Trailhead Crew, Redwoods & Peaks',
+    routingEngine: 'Google Maps WALKING · Offline vector trail map',
+    telemetryNote: 'Fresh-air climb ft + steady zone HR + stress reset',
+    icon: Footprints,
+  },
+  {
+    id: 'Golf',
+    subtitle: 'Weekend Fairway Walk & Crew Foursome',
+    routingEngine: 'Google Maps WALKING · Fairway loops & elevation',
+    telemetryNote: 'Walking distance mi + hill gain + steady HR & calm BP',
+    icon: Flag,
+  },
+  {
+    id: 'Driving',
+    subtitle: 'Weekend Coast & Canyon Escapes',
+    routingEngine: 'Google Maps DRIVING · Scenic grade & summit profile',
+    telemetryNote: 'Shared group getaway routes + YouTube trip recap',
+    icon: Car,
+  },
+  {
+    id: 'Boating',
+    subtitle: 'Bay Crossings, Sailing & Paddle Crew',
+    routingEngine: 'Freeform GPS breadcrumb track + offline chart',
+    telemetryNote: 'Water recharge speed, crew logs & wearable HR sync',
+    icon: Anchor,
+  },
+  {
+    id: 'Skiing',
+    subtitle: 'Alpine Weekend Crew & Snow Runs',
+    routingEngine: 'High-altitude GPS + vertical climb/descent trace',
+    telemetryNote: 'Vertical drop ft, BLE HR chest/watch & GPX import',
+    icon: Snowflake,
+  },
+  {
+    id: 'Running',
+    subtitle: 'Social Pace Trails & Waterfront Loops',
+    routingEngine: 'Google Maps WALKING · Mile split audio cues',
+    telemetryNote: 'Live BLE 0x180D HR stream + Apple Watch GPX <hr>',
+    icon: Timer,
+  },
+  {
+    id: 'Other Sport',
+    subtitle: 'Any Weekend Team Play & Movement',
+    routingEngine: 'Universal GPS + Elevation API + GPX import/export',
+    telemetryNote: 'Full GPS/elevation-linked HR (bpm) & BP (mmHg) log',
+    icon: Compass,
+  },
+];
 
 interface DashboardViewProps {
   summary: ClubSummary | null;
@@ -24,13 +108,17 @@ interface DashboardViewProps {
   events: RideEvent[];
   topRiders: RiderMember[];
   ownerProfile: OwnerProfile | null;
+  rsvps?: MeetupRsvp[];
   isOwner?: boolean;
   linkedTeammatesCount?: number;
-  onStartRide: (routeId?: string) => void;
+  onStartRide: (routeId?: string, activity?: ActivityType) => void;
+  onOpenSportArchive: (activity: ActivityType) => void;
   onOpenEvent: (event: RideEvent) => void;
-  onNavigateTab: (tab: 'dashboard' | 'live' | 'events' | 'leaderboard' | 'team') => void;
+  onNavigateTab: (tab: 'dashboard' | 'live' | 'events' | 'leaderboard' | 'team' | 'mission') => void;
   onShareRoute: (route: CyclingRoute) => void;
   onUpdateNextRide?: (nextRide: NextSaturdayRide | null) => Promise<void>;
+  onRsvpAdded?: (rsvp: MeetupRsvp) => void;
+  onRsvpDeleted?: (rsvpId: string) => void;
 }
 
 function getNextSaturdayIso(): string {
@@ -48,14 +136,19 @@ export function DashboardView({
   routes,
   events,
   ownerProfile,
+  rsvps = [],
   isOwner = false,
   onStartRide,
+  onOpenSportArchive,
   onOpenEvent,
   onNavigateTab,
   onShareRoute,
   onUpdateNextRide,
+  onRsvpAdded,
+  onRsvpDeleted,
 }: DashboardViewProps) {
   const [heroImgFailed, setHeroImgFailed] = useState(false);
+  const [flippedCards, setFlippedCards] = useState<Record<string, boolean>>({});
   const [editingNextRide, setEditingNextRide] = useState(false);
   const [nrRouteId, setNrRouteId] = useState('');
   const [nrDate, setNrDate] = useState(getNextSaturdayIso());
@@ -63,6 +156,14 @@ export function DashboardView({
   const [nrMeetup, setNrMeetup] = useState('');
   const [nrNotes, setNrNotes] = useState('');
   const [savingNr, setSavingNr] = useState(false);
+
+  // Crew RSVP ("I'm In") state
+  const [showRsvpForm, setShowRsvpForm] = useState(false);
+  const [rsvpName, setRsvpName] = useState('');
+  const [rsvpSport, setRsvpSport] = useState<ActivityType>('Cycling');
+  const [rsvpNote, setRsvpNote] = useState('');
+  const [submittingRsvp, setSubmittingRsvp] = useState(false);
+  const [rsvpError, setRsvpError] = useState<string | null>(null);
 
   const pinnedNext = ownerProfile?.nextRide;
   const pinnedRoute = pinnedNext
@@ -73,6 +174,157 @@ export function DashboardView({
   const recentCompleted = events.filter((e) => e.status === 'completed').slice(0, 4);
   const weekly = summary?.recentWeeklyStats ?? [];
   const maxWeeklyElev = Math.max(...weekly.map((w) => w.elevationFt), 3000);
+
+  const activeMeetupKey = useMemo(() => {
+    if (pinnedRoute && pinnedNext) {
+      return `${pinnedNext.date}-${pinnedNext.routeId}`.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 96);
+    }
+    if (upcomingEvent?.id) {
+      return upcomingEvent.id.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 96);
+    }
+    return 'weekend-meetup';
+  }, [pinnedRoute, pinnedNext, upcomingEvent?.id]);
+
+  const activeMeetupRsvps = useMemo(
+    () => rsvps.filter((r) => r.meetupKey === activeMeetupKey),
+    [rsvps, activeMeetupKey]
+  );
+
+  const rechargeTrends = useMemo(() => {
+    const completed = events.filter((e) => e.status === 'completed');
+    const wellnessEvents = completed.filter((e) => e.wellnessCheckIn);
+    const hrEvents = completed.filter((e) => typeof e.avgHeartRateBpm === 'number');
+    const bpEvents = completed.filter(
+      (e) =>
+        typeof e.avgSystolicMmHg === 'number' &&
+        typeof e.avgDiastolicMmHg === 'number'
+    );
+
+    const avgStressReset =
+      wellnessEvents.length > 0
+        ? Number(
+            (
+              wellnessEvents.reduce(
+                (acc, e) => acc + (e.wellnessCheckIn?.stressReset ?? 0),
+                0
+              ) / wellnessEvents.length
+            ).toFixed(1)
+          )
+        : null;
+    const avgJoyScore =
+      wellnessEvents.length > 0
+        ? Number(
+            (
+              wellnessEvents.reduce(
+                (acc, e) => acc + (e.wellnessCheckIn?.joyScore ?? 0),
+                0
+              ) / wellnessEvents.length
+            ).toFixed(1)
+          )
+        : null;
+    const avgMondayReadiness =
+      wellnessEvents.length > 0
+        ? Number(
+            (
+              wellnessEvents.reduce(
+                (acc, e) => acc + (e.wellnessCheckIn?.mondayReadiness ?? 0),
+                0
+              ) / wellnessEvents.length
+            ).toFixed(1)
+          )
+        : null;
+
+    const avgHr =
+      hrEvents.length > 0
+        ? Math.round(
+            hrEvents.reduce((acc, e) => acc + (e.avgHeartRateBpm ?? 0), 0) /
+              hrEvents.length
+          )
+        : null;
+    const avgSys =
+      bpEvents.length > 0
+        ? Math.round(
+            bpEvents.reduce((acc, e) => acc + (e.avgSystolicMmHg ?? 0), 0) /
+              bpEvents.length
+          )
+        : null;
+    const avgDia =
+      bpEvents.length > 0
+        ? Math.round(
+            bpEvents.reduce((acc, e) => acc + (e.avgDiastolicMmHg ?? 0), 0) /
+              bpEvents.length
+          )
+        : null;
+
+    const latestNotes = wellnessEvents
+      .filter((e) => e.wellnessCheckIn?.note)
+      .slice(0, 3);
+
+    return {
+      wellnessCount: wellnessEvents.length,
+      avgStressReset,
+      avgJoyScore,
+      avgMondayReadiness,
+      avgHr,
+      hrCount: hrEvents.length,
+      avgSys,
+      avgDia,
+      bpCount: bpEvents.length,
+      latestNotes,
+    };
+  }, [events]);
+
+  const sportStats = useMemo(() => {
+    return SPORT_FLASHCARDS.map((card) => {
+      const sportEvents = events.filter(
+        (ev) => (ev.activityType ?? 'Cycling') === card.id
+      );
+      const sportRoutes = routes.filter(
+        (rt) => (rt.activityType ?? 'Cycling') === card.id
+      );
+      const totalMi = Number(
+        sportEvents.reduce((acc, ev) => acc + ev.distanceMi, 0).toFixed(1)
+      );
+      const totalElevFt = Math.round(
+        sportEvents.reduce((acc, ev) => acc + ev.elevationGainFt, 0)
+      );
+      const hrEvents = sportEvents.filter(
+        (ev) => typeof ev.avgHeartRateBpm === 'number' && ev.avgHeartRateBpm > 0
+      );
+      const avgHr =
+        hrEvents.length > 0
+          ? Math.round(
+              hrEvents.reduce((acc, ev) => acc + (ev.avgHeartRateBpm ?? 0), 0) /
+                hrEvents.length
+            )
+          : null;
+      const latestBpEvent = sportEvents.find(
+        (ev) =>
+          typeof ev.avgSystolicMmHg === 'number' &&
+          typeof ev.avgDiastolicMmHg === 'number'
+      );
+
+      return {
+        ...card,
+        tripsCount: sportEvents.length,
+        routesCount: sportRoutes.length,
+        defaultRouteId: sportRoutes[0]?.id,
+        totalMi,
+        totalElevFt,
+        avgHr,
+        latestBp: latestBpEvent
+          ? `${latestBpEvent.avgSystolicMmHg}/${latestBpEvent.avgDiastolicMmHg}`
+          : null,
+      };
+    });
+  }, [events, routes]);
+
+  const toggleCardFlip = (sportId: ActivityType) => {
+    setFlippedCards((prev) => ({
+      ...prev,
+      [sportId]: !prev[sportId],
+    }));
+  };
 
   const openNextRideEditor = () => {
     const fallbackRoute = pinnedRoute ?? routes[0];
@@ -114,6 +366,50 @@ export function DashboardView({
     }
   };
 
+  const handleSubmitRsvp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setRsvpError(null);
+    if (!rsvpName.trim()) return;
+    setSubmittingRsvp(true);
+    try {
+      const res = await fetch('/api/rsvps', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          meetupKey: activeMeetupKey,
+          name: rsvpName.trim(),
+          activityType: rsvpSport,
+          note: rsvpNote.trim() || undefined,
+        }),
+      });
+      const body = (await res.json()) as MeetupRsvp & {error?: string};
+      if (!res.ok) {
+        throw new Error(body.error ?? 'Could not save RSVP.');
+      }
+      onRsvpAdded?.(body);
+      setRsvpName('');
+      setRsvpNote('');
+      setShowRsvpForm(false);
+    } catch (err) {
+      setRsvpError(err instanceof Error ? err.message : 'Unable to save RSVP.');
+    } finally {
+      setSubmittingRsvp(false);
+    }
+  };
+
+  const handleDeleteRsvp = async (rsvpId: string) => {
+    try {
+      const res = await ownerFetch(`/api/rsvps/${encodeURIComponent(rsvpId)}`, {
+        method: 'DELETE',
+      });
+      if (res.ok) {
+        onRsvpDeleted?.(rsvpId);
+      }
+    } catch {
+      // Ignore unauthorized delete silently
+    }
+  };
+
   return (
     <div className="space-y-8">
       {/* Focused Hero */}
@@ -134,13 +430,13 @@ export function DashboardView({
         <div className="absolute inset-0 flex flex-col justify-end p-5 sm:p-8 lg:p-10">
           <div className="max-w-2xl">
             <p className="text-xs sm:text-sm font-medium text-amber-400">
-              San Francisco Bay Area · Every Saturday · 25–30 Miles
+              Weekend Team Sports Social · Work-Life Health &amp; Recharge
             </p>
             <h1 className="mt-1.5 text-2xl sm:text-4xl font-bold tracking-tight text-white [text-wrap:balance]">
-              Saturday Morning Peloton &amp; Elevation Log
+              Be Healthier. Be Joyful. Recharge Every Weekend.
             </h1>
             <p className="mt-2 text-sm text-slate-200 max-w-xl">
-              Live iPhone GPS &amp; elevation tracking, shared Bay Area routes, and YouTube ride recaps.
+              Step away from the busy work week—meet teammates outdoors for cycling, hiking, golf, scenic drives, boating, skiing, or running with GPS routes, elevation, and wearable heart-rate &amp; blood-pressure logs.
             </p>
 
             <div className="mt-5 flex flex-wrap items-center gap-3">
@@ -150,12 +446,192 @@ export function DashboardView({
                 className="inline-flex items-center gap-2 rounded-xl bg-amber-600 px-5 py-3 text-sm font-semibold text-white hover:bg-amber-500 transition-colors whitespace-nowrap shrink-0 min-h-[44px]"
               >
                 <Play className="w-4 h-4 fill-current" />
-                Start Saturday Ride
+                Start Weekend Session
               </button>
 
               <PWAInstallButton />
+
+              <button
+                type="button"
+                onClick={() => onNavigateTab('mission')}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-white/30 bg-white/10 backdrop-blur-sm px-4 py-2.5 text-xs sm:text-sm font-semibold text-white hover:bg-white/20 transition-colors whitespace-nowrap shrink-0 min-h-[44px]"
+              >
+                Our Mission
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
             </div>
           </div>
+        </div>
+      </section>
+
+      {/* Sport Flashcards — One Card Per Sport */}
+      <section aria-label="Weekend sport flashcards">
+        <div className="flex flex-wrap items-end justify-between gap-3 mb-4">
+          <div>
+            <h2 className="text-lg sm:text-xl font-bold text-slate-900">
+              Weekend Sport Flashcards
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Pick a sport to recharge with friends and protect your work-life health balance · Tap Start GPS or flip for wearable specs.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigateTab('events')}
+            className="text-xs font-semibold text-amber-700 hover:text-amber-800 inline-flex items-center gap-1 min-h-[36px] whitespace-nowrap"
+          >
+            All {events.length} weekend sessions
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+          {sportStats.map((card) => {
+            const Icon = card.icon;
+            const isFlipped = Boolean(flippedCards[card.id]);
+            return (
+              <article
+                key={card.id}
+                className={`rounded-xl border transition-colors p-5 flex flex-col justify-between min-h-[228px] ${
+                  isFlipped
+                    ? 'border-slate-800 bg-slate-900 text-white'
+                    : 'border-slate-200 bg-white text-slate-900'
+                }`}
+              >
+                {!isFlipped ? (
+                  <>
+                    <div>
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <Icon
+                            className="w-5 h-5 text-amber-600 shrink-0"
+                            aria-hidden="true"
+                          />
+                          <div className="min-w-0">
+                            <h3 className="text-base font-bold text-slate-900 truncate">
+                              {card.id}
+                            </h3>
+                            <p className="text-xs text-slate-500 truncate">
+                              {card.subtitle}
+                            </p>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => toggleCardFlip(card.id)}
+                          aria-label={`Flip ${card.id} flashcard specs`}
+                          title="Flip card for routing & wearable specs"
+                          className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors shrink-0"
+                        >
+                          <RotateCw className="w-4 h-4" />
+                        </button>
+                      </div>
+
+                      <div className="mt-4 pt-3 border-t border-slate-100 grid grid-cols-3 gap-2 font-mono tabular-nums">
+                        <div>
+                          <p className="text-[11px] font-sans text-slate-500">Trips</p>
+                          <p className="text-sm font-bold text-slate-900">
+                            {card.tripsCount}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-[11px] font-sans text-slate-500">Distance</p>
+                          <p className="text-sm font-bold text-slate-900">
+                            {card.totalMi > 0 ? `${card.totalMi} mi` : '0 mi'}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-[11px] font-sans text-slate-500">Climb</p>
+                          <p className="text-sm font-bold text-amber-700">
+                            +{card.totalElevFt.toLocaleString()} ft
+                          </p>
+                        </div>
+                      </div>
+
+                      <p className="mt-2.5 text-xs text-slate-500 font-mono tabular-nums flex items-center gap-1.5">
+                        <HeartPulse className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                        <span className="truncate">
+                          {card.avgHr !== null
+                            ? `Avg ${card.avgHr} bpm${card.latestBp ? ` · ${card.latestBp} mmHg` : ''}`
+                            : `${card.routesCount} saved · BLE HR / BP ready`}
+                        </span>
+                      </p>
+                    </div>
+
+                    <div className="mt-4 pt-3 border-t border-slate-100 flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onStartRide(card.defaultRouteId, card.id)}
+                        className="flex-1 min-h-[40px] rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800 transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                      >
+                        <Play className="w-3.5 h-3.5 fill-current" />
+                        Start GPS
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenSportArchive(card.id)}
+                        className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap"
+                      >
+                        Logs ({card.tripsCount})
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div>
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-[11px] font-medium text-amber-400">
+                            {card.id} · Mode Specs
+                          </p>
+                          <h3 className="text-base font-bold text-white truncate">
+                            GPS &amp; Biometric Pipeline
+                          </h3>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => toggleCardFlip(card.id)}
+                          aria-label={`Flip ${card.id} flashcard back to stats`}
+                          className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 transition-colors shrink-0"
+                        >
+                          <RotateCw className="w-4 h-4" />
+                        </button>
+                      </div>
+
+                      <div className="mt-3 space-y-2 text-xs text-slate-300 leading-relaxed">
+                        <p>
+                          <span className="font-semibold text-white">Routing:</span>{' '}
+                          {card.routingEngine}
+                        </p>
+                        <p>
+                          <span className="font-semibold text-white">Wearables:</span>{' '}
+                          {card.telemetryNote}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="mt-4 pt-3 border-t border-slate-800 flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onStartRide(card.defaultRouteId, card.id)}
+                        className="flex-1 min-h-[40px] rounded-lg bg-amber-600 px-3 py-2 text-xs font-semibold text-white hover:bg-amber-500 transition-colors whitespace-nowrap"
+                      >
+                        Launch {card.id}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => toggleCardFlip(card.id)}
+                        className="min-h-[40px] rounded-lg border border-slate-700 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 transition-colors whitespace-nowrap"
+                      >
+                        Stats
+                      </button>
+                    </div>
+                  </>
+                )}
+              </article>
+            );
+          })}
         </div>
       </section>
 
@@ -170,7 +646,7 @@ export function DashboardView({
             {summary ? `${summary.totalClubDistanceMi.toLocaleString()} mi` : '—'}
           </p>
           <p className="mt-0.5 text-xs text-slate-500">
-            Avg {summary?.avgSaturdayDistanceMi ?? 27.2} mi / ride
+            Avg {summary?.avgSaturdayDistanceMi ?? 27.2} mi / trip
           </p>
         </div>
 
@@ -180,14 +656,14 @@ export function DashboardView({
             {summary ? `+${summary.totalClubElevationFt.toLocaleString()} ft` : '—'}
           </p>
           <p className="mt-0.5 text-xs text-slate-500">
-            Avg +{summary?.avgSaturdayElevationFt.toLocaleString() ?? '2,150'} ft / ride
+            Avg +{summary?.avgSaturdayElevationFt.toLocaleString() ?? '2,150'} ft / trip
           </p>
         </div>
 
         <div className="p-5">
-          <p className="text-xs text-slate-500">Club Roster</p>
+          <p className="text-xs text-slate-500">Social Crew</p>
           <p className="mt-1 text-2xl font-bold tracking-tight text-slate-900 font-mono tabular-nums">
-            {summary ? `${summary.totalRiders} Riders` : '100 Riders'}
+            {summary ? `${summary.totalRiders} Members` : '100 Members'}
           </p>
           <p className="mt-0.5 text-xs text-slate-500">
             <button
@@ -195,30 +671,30 @@ export function DashboardView({
               onClick={() => onNavigateTab('leaderboard')}
               className="hover:underline text-slate-600"
             >
-              View leaderboard →
+              View crew roster →
             </button>
           </p>
         </div>
 
         <div className="p-5">
-          <p className="text-xs text-slate-500">Saturdays Logged</p>
+          <p className="text-xs text-slate-500">Weekend Recharges</p>
           <p className="mt-1 text-2xl font-bold tracking-tight text-slate-900 font-mono tabular-nums">
-            {summary ? `${summary.totalCompletedEvents} Rides` : '—'}
+            {summary ? `${summary.totalCompletedEvents} Sessions` : '—'}
           </p>
-          <p className="mt-0.5 text-xs text-slate-500">2.5 – 3.0 hr loops</p>
+          <p className="mt-0.5 text-xs text-slate-500">Work-life health balance</p>
         </div>
       </section>
 
-      {/* Weekly Climbing + Next Saturday Ride */}
+      {/* Weekly Climbing + Next Weekend Meetup */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
         <div className="lg:col-span-7 rounded-xl border border-slate-200 bg-white p-6 flex flex-col justify-between">
           <div className="flex items-center justify-between gap-2">
             <div>
               <h2 className="text-base font-semibold text-slate-900">
-                Recent Saturday Climbing
+                Weekend Outdoor Climbing
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Elevation gain (ft) across last {weekly.length} rides
+                Elevation gain (ft) across last {weekly.length} weekend social sessions
               </p>
             </div>
             <button
@@ -226,7 +702,7 @@ export function DashboardView({
               onClick={() => onNavigateTab('events')}
               className="text-xs font-semibold text-amber-700 hover:text-amber-800 inline-flex items-center gap-1 whitespace-nowrap min-h-[36px]"
             >
-              All events
+              All sessions
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
@@ -376,7 +852,7 @@ export function DashboardView({
                 <div>
                   <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
                     <span className="font-semibold text-amber-700">
-                      Next Saturday Ride
+                      Next Weekend Meetup
                     </span>
                     <div className="flex items-center gap-2">
                       <span className="font-mono tabular-nums">
@@ -414,7 +890,7 @@ export function DashboardView({
                   </div>
                 </div>
 
-                <div className="mt-5 flex items-center gap-2">
+                <div className="mt-5 flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={() => onStartRide(pinnedRoute.id)}
@@ -424,9 +900,18 @@ export function DashboardView({
                   </button>
                   <button
                     type="button"
+                    onClick={() => onShareRoute(pinnedRoute)}
+                    className="min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
+                    title="Share route link & meetup QR code"
+                  >
+                    <Share2 className="w-3.5 h-3.5 text-amber-600" />
+                    QR
+                  </button>
+                  <button
+                    type="button"
                     onClick={() =>
                       downloadNextRideIcs({
-                        title: `Bay Peloton: ${pinnedRoute.name}`,
+                        title: `Weekend Pulse Meetup: ${pinnedRoute.name}`,
                         date: pinnedNext.date,
                         startTime: pinnedNext.startTime,
                         meetupSpot: pinnedNext.meetupSpot,
@@ -438,7 +923,7 @@ export function DashboardView({
                       })
                     }
                     className="min-h-[42px] rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
-                    title="Add Saturday ride to Apple or Google Calendar (.ics)"
+                    title="Add weekend social meetup to Apple or Google Calendar (.ics)"
                   >
                     <CalendarPlus className="w-3.5 h-3.5 text-amber-600" />
                     Calendar
@@ -451,7 +936,7 @@ export function DashboardView({
                   <div>
                     <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
                       <span className="font-semibold text-amber-700">
-                        {upcomingEvent.status === 'upcoming' ? 'Next Saturday' : 'Latest Ride'}
+                        {upcomingEvent.status === 'upcoming' ? 'Next Weekend Meetup' : 'Latest Weekend Session'}
                       </span>
                       <div className="flex items-center gap-2">
                         <span className="font-mono tabular-nums">
@@ -463,7 +948,7 @@ export function DashboardView({
                             onClick={openNextRideEditor}
                             className="text-amber-700 hover:text-amber-900 underline font-semibold"
                           >
-                            Pin Next Ride
+                            Pin Meetup
                           </button>
                         )}
                       </div>
@@ -505,9 +990,219 @@ export function DashboardView({
                 </>
               )
             )}
+
+            {/* Weekend Crew RSVPs ("I'm In") */}
+            {!editingNextRide && (
+              <div className="mt-5 pt-4 border-t border-slate-100 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5">
+                    <UserCheck className="w-3.5 h-3.5 text-emerald-600" />
+                    Crew RSVPs ({activeMeetupRsvps.length} in)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRsvpError(null);
+                      setShowRsvpForm((v) => !v);
+                    }}
+                    className="text-xs font-semibold text-amber-700 hover:text-amber-800 whitespace-nowrap"
+                  >
+                    {showRsvpForm ? 'Close' : "I'm In →"}
+                  </button>
+                </div>
+
+                {showRsvpForm && (
+                  <form onSubmit={(e) => void handleSubmitRsvp(e)} className="space-y-2 pt-1">
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        type="text"
+                        required
+                        minLength={2}
+                        maxLength={50}
+                        value={rsvpName}
+                        onChange={(e) => setRsvpName(e.target.value)}
+                        placeholder="Your Name"
+                        className="w-full min-h-[36px] rounded-lg border border-slate-300 px-2.5 text-xs"
+                      />
+                      <select
+                        value={rsvpSport}
+                        onChange={(e) => setRsvpSport(e.target.value as ActivityType)}
+                        className="w-full min-h-[36px] rounded-lg border border-slate-300 px-2 text-xs bg-white"
+                      >
+                        {SPORT_FLASHCARDS.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.id}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        maxLength={140}
+                        value={rsvpNote}
+                        onChange={(e) => setRsvpNote(e.target.value)}
+                        placeholder="Carpool, pace, or coffee note (optional)"
+                        className="flex-1 min-h-[36px] rounded-lg border border-slate-300 px-2.5 text-xs"
+                      />
+                      <button
+                        type="submit"
+                        disabled={submittingRsvp}
+                        className="min-h-[36px] rounded-lg bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 inline-flex items-center gap-1 whitespace-nowrap"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        {submittingRsvp ? 'Saving' : "I'm In"}
+                      </button>
+                    </div>
+                    {rsvpError && (
+                      <p className="text-[11px] text-red-700">{rsvpError}</p>
+                    )}
+                  </form>
+                )}
+
+                {activeMeetupRsvps.length > 0 && (
+                  <div className="divide-y divide-slate-100 max-h-28 overflow-y-auto">
+                    {activeMeetupRsvps.slice(0, 6).map((rsvp) => (
+                      <div
+                        key={rsvp.id}
+                        className="py-1.5 flex items-start justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-slate-800 font-medium truncate">
+                            {rsvp.name}{' '}
+                            <span className="text-slate-500 font-normal">
+                              · {rsvp.activityType}
+                            </span>
+                          </p>
+                          {rsvp.note && (
+                            <p className="text-[11px] text-slate-500 truncate">
+                              {rsvp.note}
+                            </p>
+                          )}
+                        </div>
+                        {isOwner && (
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteRsvp(rsvp.id)}
+                            aria-label={`Remove RSVP from ${rsvp.name}`}
+                            className="text-slate-400 hover:text-red-600 p-1 shrink-0"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
       </section>
+
+      {/* Work-Life Recharge & Cardiovascular Balance */}
+      {(rechargeTrends.wellnessCount > 0 ||
+        rechargeTrends.hrCount > 0 ||
+        rechargeTrends.bpCount > 0) && (
+        <section
+          aria-label="Work-life recharge and cardiovascular balance"
+          className="rounded-xl border border-slate-200 bg-white overflow-hidden"
+        >
+          <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900 inline-flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-amber-600" />
+                Work-Life Recharge &amp; Cardiovascular Balance
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Weekend reset scores and wearable heart-rate / blood-pressure averages across {Math.max(rechargeTrends.wellnessCount, rechargeTrends.hrCount)} logged sessions
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigateTab('events')}
+              className="text-xs font-semibold text-amber-700 hover:text-amber-800 inline-flex items-center gap-1 whitespace-nowrap"
+            >
+              Inspect telemetry
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x divide-slate-200">
+            <div className="p-4">
+              <p className="text-[11px] text-slate-500">Stress Reset</p>
+              <p className="mt-1 text-xl font-bold font-mono tabular-nums text-emerald-700">
+                {rechargeTrends.avgStressReset !== null
+                  ? `${rechargeTrends.avgStressReset} / 5`
+                  : '—'}
+              </p>
+              <p className="mt-0.5 text-[11px] text-slate-500">Work-week unwind</p>
+            </div>
+            <div className="p-4">
+              <p className="text-[11px] text-slate-500">Joy &amp; Social Mood</p>
+              <p className="mt-1 text-xl font-bold font-mono tabular-nums text-amber-700">
+                {rechargeTrends.avgJoyScore !== null
+                  ? `${rechargeTrends.avgJoyScore} / 5`
+                  : '—'}
+              </p>
+              <p className="mt-0.5 text-[11px] text-slate-500">Team outdoors boost</p>
+            </div>
+            <div className="p-4">
+              <p className="text-[11px] text-slate-500">Monday Readiness</p>
+              <p className="mt-1 text-xl font-bold font-mono tabular-nums text-slate-900">
+                {rechargeTrends.avgMondayReadiness !== null
+                  ? `${rechargeTrends.avgMondayReadiness} / 5`
+                  : '—'}
+              </p>
+              <p className="mt-0.5 text-[11px] text-slate-500">Recharged for week</p>
+            </div>
+            <div className="p-4">
+              <p className="text-[11px] text-slate-500">Avg Heart Rate</p>
+              <p className="mt-1 text-xl font-bold font-mono tabular-nums text-rose-700">
+                {rechargeTrends.avgHr !== null ? `${rechargeTrends.avgHr} bpm` : '—'}
+              </p>
+              <p className="mt-0.5 text-[11px] text-slate-500">
+                Across {rechargeTrends.hrCount} wearable logs
+              </p>
+            </div>
+            <div className="p-4 col-span-2 sm:col-span-1">
+              <p className="text-[11px] text-slate-500">Avg Blood Pressure</p>
+              <p className="mt-1 text-xl font-bold font-mono tabular-nums text-slate-900">
+                {rechargeTrends.avgSys !== null && rechargeTrends.avgDia !== null
+                  ? `${rechargeTrends.avgSys}/${rechargeTrends.avgDia}`
+                  : '—'}
+              </p>
+              <p className="mt-0.5 text-[11px] text-slate-500">
+                {rechargeTrends.bpCount > 0 ? 'mmHg cuff / watch' : 'Ready for CSV or cuff'}
+              </p>
+            </div>
+          </div>
+
+          {rechargeTrends.latestNotes.length > 0 && (
+            <div className="border-t border-slate-200 divide-y divide-slate-100 px-5">
+              {rechargeTrends.latestNotes.map((ev) => (
+                <button
+                  key={ev.id}
+                  type="button"
+                  onClick={() => onOpenEvent(ev)}
+                  className="w-full py-2.5 text-left flex flex-wrap items-center justify-between gap-2 text-xs hover:bg-slate-50/70 transition-colors"
+                >
+                  <span className="text-slate-700 truncate max-w-2xl">
+                    <strong className="text-slate-900">
+                      {ev.activityType ?? 'Cycling'} · {ev.routeName}:
+                    </strong>{' '}
+                    &ldquo;{ev.wellnessCheckIn?.note}&rdquo;
+                  </span>
+                  <span className="font-mono text-[11px] text-slate-500 tabular-nums shrink-0">
+                    Reset {ev.wellnessCheckIn?.stressReset}/5 · Ready{' '}
+                    {ev.wellnessCheckIn?.mondayReadiness}/5
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Featured Bay Area Routes (Top 3) */}
       <section>
@@ -548,7 +1243,7 @@ export function DashboardView({
                 </div>
                 <div className="p-4">
                   <p className="text-xs text-slate-500">
-                    {route.region} · {route.meetupSpot}
+                    {route.activityType ?? 'Cycling'} · {route.region} · {route.meetupSpot}
                   </p>
                   <h3 className="mt-1 text-base font-semibold text-slate-900">
                     {route.name}
@@ -563,11 +1258,11 @@ export function DashboardView({
               <div className="px-4 pb-4 flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => onStartRide(route.id)}
+                  onClick={() => onStartRide(route.id, route.activityType)}
                   className="flex-1 min-h-[38px] rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 transition-colors inline-flex items-center justify-center gap-1.5"
                 >
                   <MapPin className="w-3.5 h-3.5" />
-                  Ride
+                  Start Track
                 </button>
                 <button
                   type="button"
@@ -584,11 +1279,11 @@ export function DashboardView({
         </div>
       </section>
 
-      {/* Recent Saturday Events & Videos (Compact Hairline List) */}
+      {/* Recent Weekend Sessions & Videos (Compact Hairline List) */}
       <section>
         <div className="flex items-center justify-between gap-2 mb-3">
           <h2 className="text-lg font-semibold text-slate-900">
-            Recent Rides &amp; YouTube Recaps
+            Recent Weekend Sessions &amp; YouTube Recaps
           </h2>
           <button
             type="button"
@@ -608,7 +1303,8 @@ export function DashboardView({
             >
               <div className="min-w-0">
                 <p className="text-xs text-slate-500 font-mono tabular-nums">
-                  {ev.date} · {ev.region} · {ev.distanceMi} mi · +{ev.elevationGainFt.toLocaleString()} ft
+                  {ev.date} · {ev.activityType ?? 'Cycling'} · {ev.region} · {ev.distanceMi} mi · +{ev.elevationGainFt.toLocaleString()} ft
+                  {ev.avgHeartRateBpm !== undefined ? ` · ${ev.avgHeartRateBpm} bpm` : ''}
                 </p>
                 <h3 className="mt-0.5 text-sm sm:text-base font-semibold text-slate-900 truncate">
                   {ev.routeName}

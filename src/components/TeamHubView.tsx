@@ -7,6 +7,7 @@ import {
   GitFork,
   Globe,
   Plus,
+  QrCode,
   RefreshCw,
   Trash2,
   Upload,
@@ -35,6 +36,7 @@ interface TeamHubViewProps {
   onRouteCloned?: (route: CyclingRoute) => void;
   onBackupRestored?: () => void;
   onOpenArchitecture: () => void;
+  onShowQr?: (title: string, subtitle: string, url: string) => void;
 }
 
 export function TeamHubView({
@@ -48,6 +50,7 @@ export function TeamHubView({
   onRouteCloned,
   onBackupRestored,
   onOpenArchitecture,
+  onShowQr,
 }: TeamHubViewProps) {
   const [editingProfile, setEditingProfile] = useState(false);
   const [showAddForm, setShowAddForm] = useState(false);
@@ -105,7 +108,7 @@ export function TeamHubView({
       onRequireOwnerAuth();
       return;
     }
-    setSiteTitle(ownerProfile?.siteTitle ?? 'Bay Peloton — Personal Rider Node');
+    setSiteTitle(ownerProfile?.siteTitle ?? 'Weekend Pulse — Personal Crew Node');
     setOwnerName(ownerProfile?.ownerName ?? 'Bay Area Saturday Rider');
     setCity(ownerProfile?.city ?? 'San Francisco');
     setPaceGroup(ownerProfile?.paceGroup ?? 'B-Tempo (15-17 mph)');
@@ -536,10 +539,10 @@ export function TeamHubView({
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">
-            Team Hub &amp; Phone App
+            Weekend Crew Hub &amp; Phone App
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            Personal site settings, iPhone Home Screen install, and linked rider websites
+            Personal site settings, iPhone Home Screen install, and linked friends for joyful weekend recharge
           </p>
         </div>
 
@@ -560,25 +563,25 @@ export function TeamHubView({
       {/* Unified Team Network Strip */}
       <div className="rounded-xl border border-slate-200 bg-white grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
         <div className="p-4">
-          <p className="text-xs text-slate-500">Connected Apps</p>
+          <p className="text-xs text-slate-500">Connected Crew</p>
           <p className="mt-1 text-xl font-bold font-mono text-slate-900 tabular-nums">
             {combinedStats.linkedApps} Sites
           </p>
         </div>
         <div className="p-4">
-          <p className="text-xs text-slate-500">Team Distance</p>
+          <p className="text-xs text-slate-500">Crew Distance</p>
           <p className="mt-1 text-xl font-bold font-mono text-slate-900 tabular-nums">
             {combinedStats.teamDist.toLocaleString()} mi
           </p>
         </div>
         <div className="p-4">
-          <p className="text-xs text-slate-500">Team Climbing</p>
+          <p className="text-xs text-slate-500">Crew Climbing</p>
           <p className="mt-1 text-xl font-bold font-mono text-amber-700 tabular-nums">
             +{combinedStats.teamElev.toLocaleString()} ft
           </p>
         </div>
         <div className="p-4">
-          <p className="text-xs text-slate-500">Teammate Videos</p>
+          <p className="text-xs text-slate-500">Weekend Recaps</p>
           <p className="mt-1 text-xl font-bold font-mono text-slate-900 tabular-nums">
             {combinedStats.teammateVideos} Videos
           </p>
@@ -601,7 +604,7 @@ export function TeamHubView({
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="text-lg font-bold text-slate-900">
-              {ownerProfile?.siteTitle ?? 'Bay Peloton — Personal Rider Site'}
+              {ownerProfile?.siteTitle ?? 'Weekend Pulse — Personal Crew Site'}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
               {ownerProfile?.ownerName} · {ownerProfile?.city} · {ownerProfile?.paceGroup} ·{' '}
@@ -627,6 +630,23 @@ export function TeamHubView({
                 </>
               )}
             </button>
+
+            {onShowQr && mySiteUrl && (
+              <button
+                type="button"
+                onClick={() =>
+                  onShowQr(
+                    ownerProfile?.siteTitle ?? 'Weekend Pulse',
+                    `${ownerProfile?.ownerName ?? 'Club Node'} · ${ownerProfile?.city ?? 'Bay Area'}`,
+                    mySiteUrl
+                  )
+                }
+                className="min-h-[38px] rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5"
+              >
+                <QrCode className="w-3.5 h-3.5 text-amber-600" />
+                QR Code
+              </button>
+            )}
 
             {ownerAuth.authenticated ? (
               <button
@@ -1000,10 +1020,10 @@ export function TeamHubView({
           <div className="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center space-y-2">
             <Globe className="w-7 h-7 text-slate-400 mx-auto" />
             <h3 className="text-sm font-semibold text-slate-900">
-              No teammate websites linked yet
+              No weekend crew websites linked yet
             </h3>
             <p className="text-xs text-slate-500 max-w-md mx-auto">
-              Each rider runs their own Bay Peloton app and YouTube channel. Unlock Owner mode to link teammates&apos; URLs here.
+              Each friend runs their own Weekend Pulse app and YouTube channel so the whole group can recharge together. Unlock Owner mode to link teammates&apos; URLs here.
             </p>
           </div>
         ) : (

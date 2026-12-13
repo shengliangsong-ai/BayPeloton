@@ -10,6 +10,16 @@ export type PaceGroup =
   | 'B-Tempo (15-17 mph)'
   | 'C-Social (12-14 mph)';
 
+export type ActivityType =
+  | 'Cycling'
+  | 'Hiking'
+  | 'Golf'
+  | 'Driving'
+  | 'Boating'
+  | 'Skiing'
+  | 'Running'
+  | 'Other Sport';
+
 export interface LatLngPoint {
   lat: number;
   lng: number;
@@ -17,6 +27,9 @@ export interface LatLngPoint {
   timestamp?: number;
   speedMps?: number;
   accuracyM?: number;
+  heartRateBpm?: number;
+  systolicMmHg?: number;
+  diastolicMmHg?: number;
 }
 
 export interface ElevationSample {
@@ -25,6 +38,20 @@ export interface ElevationSample {
   lat: number;
   lng: number;
   gradePct?: number;
+  heartRateBpm?: number;
+}
+
+export interface BiometricSample {
+  timestamp: string;
+  lat: number;
+  lng: number;
+  elevationFt: number;
+  distanceMi?: number;
+  heartRateBpm?: number;
+  systolicMmHg?: number;
+  diastolicMmHg?: number;
+  source?: string;
+  note?: string;
 }
 
 export interface RouteWaypoint {
@@ -36,6 +63,7 @@ export interface RouteWaypoint {
 export interface CyclingRoute {
   id: string;
   name: string;
+  activityType?: ActivityType;
   region: BayAreaRegion;
   meetupSpot: string;
   distanceMi: number;
@@ -58,9 +86,33 @@ export interface EventTopClimber {
   avgMph: number;
 }
 
+export interface WellnessCheckIn {
+  stressReset: number;
+  joyScore: number;
+  mondayReadiness: number;
+  note?: string;
+}
+
+export interface EventPhoto {
+  id: string;
+  dataUrl: string;
+  caption?: string;
+  takenAt?: string;
+}
+
+export interface MeetupRsvp {
+  id: string;
+  meetupKey: string;
+  name: string;
+  activityType: ActivityType;
+  note?: string;
+  createdAt: string;
+}
+
 export interface RideEvent {
   id: string;
   title: string;
+  activityType?: ActivityType;
   date: string;
   startTime: string;
   region: BayAreaRegion;
@@ -79,6 +131,13 @@ export interface RideEvent {
   youtubeTitle?: string;
   path: Array<{lat: number; lng: number}>;
   elevationProfile: ElevationSample[];
+  avgHeartRateBpm?: number;
+  maxHeartRateBpm?: number;
+  avgSystolicMmHg?: number;
+  avgDiastolicMmHg?: number;
+  biometricSamples?: BiometricSample[];
+  wellnessCheckIn?: WellnessCheckIn;
+  photos?: EventPhoto[];
   coverImage?: string;
   status: 'upcoming' | 'completed';
   recordedBy?: string;
@@ -90,6 +149,7 @@ export interface RiderMember {
   initials: string;
   city: string;
   paceGroup: PaceGroup;
+  favoriteSport?: ActivityType;
   bike: string;
   totalDistanceMi: number;
   totalElevationFt: number;
@@ -140,6 +200,7 @@ export interface OwnerProfile {
 export interface TeammateEventPreview {
   id: string;
   title: string;
+  activityType?: ActivityType;
   date: string;
   region: BayAreaRegion;
   distanceMi: number;
@@ -150,6 +211,7 @@ export interface TeammateEventPreview {
 export interface TeammateRoutePreview {
   id: string;
   name: string;
+  activityType?: ActivityType;
   region: BayAreaRegion;
   meetupSpot: string;
   distanceMi: number;

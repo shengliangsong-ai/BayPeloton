@@ -1,10 +1,13 @@
 import type {
+  ActivityType,
   BayAreaRegion,
+  BiometricSample,
   CyclingRoute,
   ElevationSample,
   PaceGroup,
   RideEvent,
   RiderMember,
+  WellnessCheckIn,
 } from '../src/types/cycling';
 
 function interpolatePath(
@@ -266,6 +269,7 @@ export function buildSeedRoutes(): CyclingRoute[] {
     {
       id: 'diablo-foothills-rolling',
       name: 'Diablo Foothills & North Gate Loop',
+      activityType: 'Cycling',
       region: 'East Bay',
       meetupSpot: 'Walnut Creek Civic Park',
       distanceMi: 26.9,
@@ -285,6 +289,224 @@ export function buildSeedRoutes(): CyclingRoute[] {
       elevationProfile: diabloFoothillsData.elevationProfile,
       createdAt: '2026-10-08T15:00:00Z',
       createdBy: 'Hannah Kim',
+    },
+    ...buildMultiSportSeedRoutes(),
+  ];
+}
+
+export function buildMultiSportSeedRoutes(): CyclingRoute[] {
+  const dipseaHike = interpolatePath(
+    [
+      {lat: 37.9061, lng: -122.5449, elevFt: 75}, // Mill Valley Old Mill Park
+      {lat: 37.9022, lng: -122.5625, elevFt: 680}, // Muir Woods Ridge Steps
+      {lat: 37.9015, lng: -122.5892, elevFt: 1360}, // Cardiac Ridge
+      {lat: 37.8981, lng: -122.6204, elevFt: 420}, // Steep Ravine Redwoods
+      {lat: 37.8998, lng: -122.6428, elevFt: 18}, // Stinson Beach Cove
+    ],
+    7.4,
+    12
+  );
+
+  const presidioGolf = interpolatePath(
+    [
+      {lat: 37.7889, lng: -122.4609, elevFt: 195}, // Clubhouse First Tee
+      {lat: 37.7918, lng: -122.4648, elevFt: 280}, // Cypress Ridge Fairway
+      {lat: 37.7942, lng: -122.4694, elevFt: 335}, // Eucalyptus Back Nine Crest
+      {lat: 37.7903, lng: -122.4731, elevFt: 225}, // Hole 14 Canyon
+      {lat: 37.7889, lng: -122.4609, elevFt: 195}, // 18th Green Clubhouse
+    ],
+    5.8,
+    12
+  );
+
+  const coastDrive = interpolatePath(
+    [
+      {lat: 37.7785, lng: -122.5138, elevFt: 22}, // Ocean Beach Cliff House
+      {lat: 37.6552, lng: -122.4956, elevFt: 190}, // Pacifica Pier Bluff
+      {lat: 37.5753, lng: -122.5171, elevFt: 420}, // Devils Slide Overlook
+      {lat: 37.4636, lng: -122.4286, elevFt: 65}, // Half Moon Bay Harbor
+      {lat: 37.3818, lng: -122.2869, elevFt: 1740}, // Skyline Ridge Summit
+      {lat: 37.4299, lng: -122.2539, elevFt: 380}, // Woodside Cafe Stop
+    ],
+    46.5,
+    12
+  );
+
+  const bayBoat = interpolatePath(
+    [
+      {lat: 37.8591, lng: -122.4781, elevFt: 2}, // Sausalito Marina
+      {lat: 37.8492, lng: -122.4442, elevFt: 2}, // Raccoon Strait
+      {lat: 37.8615, lng: -122.4326, elevFt: 2}, // Angel Island Ayala Cove
+      {lat: 37.8269, lng: -122.4227, elevFt: 2}, // Alcatraz Channel
+      {lat: 37.8089, lng: -122.4481, elevFt: 2}, // Crissy Field Waterfront
+      {lat: 37.8591, lng: -122.4781, elevFt: 2}, // Return Sausalito
+    ],
+    14.2,
+    12
+  );
+
+  const alpineSki = interpolatePath(
+    [
+      {lat: 39.1969, lng: -120.2358, elevFt: 6220}, // Olympic Valley Base Lodge
+      {lat: 39.1922, lng: -120.2586, elevFt: 8200}, // High Camp Upper Bowl
+      {lat: 39.1856, lng: -120.2731, elevFt: 8890}, // Siberia Ridge Crest
+      {lat: 39.1904, lng: -120.2539, elevFt: 7620}, // Shirley Lake Trees
+      {lat: 39.1969, lng: -120.2358, elevFt: 6220}, // Base Apres Lounge
+    ],
+    16.8,
+    12
+  );
+
+  const crissyRun = interpolatePath(
+    [
+      {lat: 37.8045, lng: -122.4648, elevFt: 14}, // Crissy Field East Beach
+      {lat: 37.8087, lng: -122.4754, elevFt: 28}, // Hopper's Hands Fort Point
+      {lat: 37.8049, lng: -122.4486, elevFt: 22}, // Marina Green Path
+      {lat: 37.8068, lng: -122.4319, elevFt: 45}, // Aquatic Park Bluff
+      {lat: 37.8045, lng: -122.4648, elevFt: 14}, // Finish East Beach
+    ],
+    6.2,
+    12
+  );
+
+  return [
+    {
+      id: 'dipsea-stinson-hike',
+      name: 'Dipsea Steps & Steep Ravine Hike',
+      activityType: 'Hiking',
+      region: 'Marin',
+      meetupSpot: 'Old Mill Park Trailhead, Mill Valley',
+      distanceMi: 7.4,
+      elevationGainFt: 1620,
+      estimatedDurationMin: 185,
+      difficulty: 'Climbing Loop',
+      description:
+        'Weekend crew redwood hike climbing Cardiac Ridge through coastal fog and dropping down Steep Ravine ladders to Stinson Beach coffee.',
+      coverImage: '/src/assets/images/route_skyline_redwoods_1797142448184.jpg',
+      waypoints: [
+        {label: 'Old Mill Park', lat: 37.9061, lng: -122.5449},
+        {label: 'Cardiac Ridge', lat: 37.9015, lng: -122.5892},
+        {label: 'Stinson Beach', lat: 37.8998, lng: -122.6428},
+      ],
+      path: dipseaHike.path,
+      elevationProfile: dipseaHike.elevationProfile,
+      createdAt: '2026-10-12T15:00:00Z',
+      createdBy: 'Maya Lin',
+    },
+    {
+      id: 'presidio-golf-18-loop',
+      name: 'Presidio Cypress 18-Hole Walking Round',
+      activityType: 'Golf',
+      region: 'San Francisco',
+      meetupSpot: 'Presidio Golf Clubhouse Patio',
+      distanceMi: 5.8,
+      elevationGainFt: 740,
+      estimatedDurationMin: 245,
+      difficulty: 'Steady Tempo',
+      description:
+        'Sunday morning foursome walking all 18 hills through cypress and eucalyptus groves—great steps, fresh air, and post-round lunch together.',
+      coverImage: '/src/assets/images/bay_area_hero_ride_1797142446172.jpg',
+      waypoints: [
+        {label: 'Clubhouse Tee 1', lat: 37.7889, lng: -122.4609},
+        {label: 'Back Nine Crest', lat: 37.7942, lng: -122.4694},
+        {label: '18th Green', lat: 37.7889, lng: -122.4609},
+      ],
+      path: presidioGolf.path,
+      elevationProfile: presidioGolf.elevationProfile,
+      createdAt: '2026-10-18T15:00:00Z',
+      createdBy: 'Noah Foster',
+    },
+    {
+      id: 'highway-1-devils-slide-drive',
+      name: 'Highway 1 Coast & Skyline Scenic Drive',
+      activityType: 'Driving',
+      region: 'Peninsula',
+      meetupSpot: 'Ocean Beach Cliff House Turnout',
+      distanceMi: 46.5,
+      elevationGainFt: 2480,
+      estimatedDurationMin: 118,
+      difficulty: 'Coastal Roll',
+      description:
+        'Golden-hour coastal caravan south past Pacifica and Devils Slide to Half Moon Bay Harbor, climbing Skyline Ridge for dinner in Woodside.',
+      coverImage: '/src/assets/images/route_marin_headlands_1797142446048.jpg',
+      waypoints: [
+        {label: 'Ocean Beach', lat: 37.7785, lng: -122.5138},
+        {label: 'Devils Slide', lat: 37.5753, lng: -122.5171},
+        {label: 'Woodside Cafe', lat: 37.4299, lng: -122.2539},
+      ],
+      path: coastDrive.path,
+      elevationProfile: coastDrive.elevationProfile,
+      createdAt: '2026-10-22T15:00:00Z',
+      createdBy: 'Carlos Mendoza',
+    },
+    {
+      id: 'sausalito-angel-island-boat',
+      name: 'Sausalito & Angel Island Bay Sail Loop',
+      activityType: 'Boating',
+      region: 'Marin',
+      meetupSpot: 'Sausalito Yacht Harbor Dock B',
+      distanceMi: 14.2,
+      elevationGainFt: 0,
+      estimatedDurationMin: 165,
+      difficulty: 'Coastal Roll',
+      description:
+        'Weekend Bay crossing through Raccoon Strait around Angel Island Ayala Cove and past Alcatraz before afternoon breeze on the water.',
+      coverImage: '/src/assets/images/bay_area_hero_ride_1797142446172.jpg',
+      waypoints: [
+        {label: 'Sausalito Dock', lat: 37.8591, lng: -122.4781},
+        {label: 'Ayala Cove', lat: 37.8615, lng: -122.4326},
+        {label: 'Alcatraz Channel', lat: 37.8269, lng: -122.4227},
+      ],
+      path: bayBoat.path,
+      elevationProfile: bayBoat.elevationProfile,
+      createdAt: '2026-10-26T15:00:00Z',
+      createdBy: 'Liam OConnor',
+    },
+    {
+      id: 'tahoe-alpine-ski-run',
+      name: 'Sierra Ridge Morning Ski Carpool Loop',
+      activityType: 'Skiing',
+      region: 'East Bay',
+      meetupSpot: 'Olympic Valley Base Plaza',
+      distanceMi: 16.8,
+      elevationGainFt: 6240,
+      estimatedDurationMin: 210,
+      difficulty: 'Climbing Loop',
+      description:
+        'Weekend crew snow escape carving Siberia Ridge and Shirley Lake bowls with high-altitude heart-rate recovery checks back at the lodge.',
+      coverImage: '/src/assets/images/route_marin_headlands_1797142446048.jpg',
+      waypoints: [
+        {label: 'Base Lodge', lat: 39.1969, lng: -120.2358},
+        {label: 'Siberia Crest', lat: 39.1856, lng: -120.2731},
+        {label: 'Shirley Lake', lat: 39.1904, lng: -120.2539},
+      ],
+      path: alpineSki.path,
+      elevationProfile: alpineSki.elevationProfile,
+      createdAt: '2026-11-02T15:00:00Z',
+      createdBy: 'Sofia Moreau',
+    },
+    {
+      id: 'crissy-field-waterfront-5k',
+      name: 'Crissy Field & Fort Point Social 10K',
+      activityType: 'Running',
+      region: 'San Francisco',
+      meetupSpot: 'Crissy Field Warming Hut Lawn',
+      distanceMi: 6.2,
+      elevationGainFt: 240,
+      estimatedDurationMin: 56,
+      difficulty: 'Steady Tempo',
+      description:
+        'Friendly conversational waterfront out-and-back under the Golden Gate to Fort Point and Aquatic Park, ending with warm pastries.',
+      coverImage: '/src/assets/images/bay_area_hero_ride_1797142446172.jpg',
+      waypoints: [
+        {label: 'Warming Hut', lat: 37.8045, lng: -122.4648},
+        {label: 'Fort Point', lat: 37.8087, lng: -122.4754},
+        {label: 'Aquatic Park', lat: 37.8068, lng: -122.4319},
+      ],
+      path: crissyRun.path,
+      elevationProfile: crissyRun.elevationProfile,
+      createdAt: '2026-11-05T15:00:00Z',
+      createdBy: 'Chloe Nguyen',
     },
   ];
 }
@@ -323,6 +545,34 @@ const PACE_GROUPS: PaceGroup[] = [
   'C-Social (12-14 mph)',
 ];
 
+const SPORT_ROTATION: ActivityType[] = [
+  'Cycling',
+  'Hiking',
+  'Golf',
+  'Running',
+  'Cycling',
+  'Skiing',
+  'Boating',
+  'Driving',
+  'Hiking',
+  'Other Sport',
+];
+
+const SPORT_GEAR_BY_ACTIVITY: Record<ActivityType, string[]> = {
+  Cycling: BIKES,
+  Hiking: ['Salomon X Ultra 4 + Poles', 'Hoka Speedgoat 5 Trail', 'Altra Lone Peak 8'],
+  Golf: ['Titleist Walk Bag · 14 Clubs', 'Ping Hoofer Lite Carry', 'Callaway Sunday Bag'],
+  Running: ['Asics Superblast 2', 'Hoka Clifton 9', 'Nike Pegasus Trail'],
+  Skiing: ['Salomon QST 98 Alpine', 'Atomic Bent 100 All-Mtn', 'Rossignol Experience 86'],
+  Boating: ['J/24 Harbor Day Sail', '22ft Bay Cruiser Crew', 'Sea Kayak Touring 17ft'],
+  Driving: ['Electric Crossover Touring', 'Sport Sedan Coastal GT', 'All-Wheel Gravel Wagon'],
+  'Other Sport': ['Multi-Sport Outdoor Kit', 'Pickleball & Trail Kit', 'Apple Watch Ultra 2'],
+};
+
+export function inferSeedFavoriteSport(index: number): ActivityType {
+  return SPORT_ROTATION[index % SPORT_ROTATION.length];
+}
+
 export function buildSeedRiders(): RiderMember[] {
   const riders: RiderMember[] = [];
   for (let i = 0; i < 100; i++) {
@@ -332,8 +582,10 @@ export function buildSeedRiders(): RiderMember[] {
     const initials = `${first[0]}${last[0]}`;
     const tierIdx = i % 10 < 3 ? 0 : i % 10 < 7 ? 1 : 2;
     const paceGroup = PACE_GROUPS[tierIdx];
+    const favoriteSport = inferSeedFavoriteSport(i);
+    const gearChoices = SPORT_GEAR_BY_ACTIVITY[favoriteSport];
 
-    // Deterministic varied season totals across 100 riders
+    // Deterministic varied season totals across 100 crew members
     const ridesAttended = Math.max(4, 24 - Math.floor((i * 19) / 100) + ((i * 3) % 5));
     const avgMiPerRide = 26.1 + ((i * 7) % 36) / 10;
     const avgElevPerRide = 1650 + ((i * 173) % 1250);
@@ -350,7 +602,8 @@ export function buildSeedRiders(): RiderMember[] {
       initials,
       city: BAY_CITIES[i % BAY_CITIES.length],
       paceGroup,
-      bike: BIKES[i % BIKES.length],
+      favoriteSport,
+      bike: gearChoices[i % gearChoices.length],
       totalDistanceMi,
       totalElevationFt,
       ridesAttended,
@@ -360,6 +613,256 @@ export function buildSeedRiders(): RiderMember[] {
     });
   }
   return riders;
+}
+
+function attachSeedBiometrics(
+  profile: ElevationSample[],
+  baseHr: number,
+  maxHr: number,
+  sys: number,
+  dia: number,
+  sourceLabel: string
+): {
+  elevationProfile: ElevationSample[];
+  biometricSamples: BiometricSample[];
+} {
+  const minElev = Math.min(...profile.map((p) => p.elevationFt));
+  const maxElev = Math.max(...profile.map((p) => p.elevationFt), minElev + 1);
+  const enriched = profile.map((p) => {
+    const ratio = (p.elevationFt - minElev) / (maxElev - minElev);
+    const hr = Math.round(baseHr - 10 + ratio * (maxHr - (baseHr - 10)));
+    return {
+      ...p,
+      heartRateBpm: Math.max(58, Math.min(205, hr)),
+    };
+  });
+
+  const sampleIndices = [
+    0,
+    Math.floor((enriched.length - 1) * 0.35),
+    Math.floor((enriched.length - 1) * 0.65),
+    enriched.length - 1,
+  ].filter((idx, i, arr) => idx >= 0 && arr.indexOf(idx) === i);
+
+  const notes = [
+    'Warm-up check-in',
+    'Mid-route elevation push',
+    'Peak ridge & pace check',
+    'Cool-down post-session BP',
+  ];
+
+  const biometricSamples: BiometricSample[] = sampleIndices.map((idx, nIdx) => {
+    const pt = enriched[idx];
+    const isStartOrEnd = nIdx === 0 || nIdx === sampleIndices.length - 1;
+    return {
+      timestamp: `2026-11-15T0${8 + nIdx}:15:00.000Z`,
+      lat: pt.lat,
+      lng: pt.lng,
+      elevationFt: pt.elevationFt,
+      distanceMi: pt.distanceMi,
+      heartRateBpm: pt.heartRateBpm,
+      ...(isStartOrEnd
+        ? {
+            systolicMmHg: nIdx === 0 ? sys : Math.max(98, sys - 4),
+            diastolicMmHg: nIdx === 0 ? dia : Math.max(60, dia - 2),
+          }
+        : {}),
+      source: sourceLabel,
+      note: notes[nIdx] ?? 'Wearable sample',
+    };
+  });
+
+  return {elevationProfile: enriched, biometricSamples};
+}
+
+export function buildMultiSportSeedEvents(
+  routes: CyclingRoute[],
+  riders: RiderMember[]
+): RideEvent[] {
+  const specs: Array<{
+    routeId: string;
+    date: string;
+    startTime: string;
+    activityType: ActivityType;
+    riderCount: number;
+    durationMin: number;
+    avgHr: number;
+    maxHr: number;
+    sys: number;
+    dia: number;
+    wellness: WellnessCheckIn;
+    notes: string;
+    source: string;
+  }> = [
+    {
+      routeId: 'dipsea-stinson-hike',
+      date: '2026-12-06',
+      startTime: '08:00 AM',
+      activityType: 'Hiking',
+      riderCount: 14,
+      durationMin: 185,
+      avgHr: 126,
+      maxHr: 158,
+      sys: 118,
+      dia: 75,
+      wellness: {
+        stressReset: 5,
+        joyScore: 5,
+        mondayReadiness: 5,
+        note: 'Redwoods quieted all the Friday work noise—ready for Monday.',
+      },
+      notes: '14 crew members hiked Old Mill Park over Cardiac Ridge to Stinson Beach for lunch & post-hike blood pressure check.',
+      source: 'Apple Watch Ultra 2 + Omron',
+    },
+    {
+      routeId: 'presidio-golf-18-loop',
+      date: '2026-11-29',
+      startTime: '07:45 AM',
+      activityType: 'Golf',
+      riderCount: 8,
+      durationMin: 245,
+      avgHr: 104,
+      maxHr: 132,
+      sys: 116,
+      dia: 74,
+      wellness: {
+        stressReset: 5,
+        joyScore: 5,
+        mondayReadiness: 4,
+        note: 'Walking 5.8 miles with two foursomes dropped post-round BP by 4 mmHg.',
+      },
+      notes: 'Two walking foursomes through cypress fairways—steady outdoor steps, great laughs, zero carts.',
+      source: 'Apple Watch + Wrist BP',
+    },
+    {
+      routeId: 'highway-1-devils-slide-drive',
+      date: '2026-11-22',
+      startTime: '09:30 AM',
+      activityType: 'Driving',
+      riderCount: 9,
+      durationMin: 118,
+      avgHr: 74,
+      maxHr: 88,
+      sys: 114,
+      dia: 72,
+      wellness: {
+        stressReset: 4,
+        joyScore: 5,
+        mondayReadiness: 5,
+        note: 'Pacific ocean air and coastal viewpoints reset the whole week.',
+      },
+      notes: 'Weekend coastal group drive to Half Moon Bay Harbor and Skyline Ridge cafe stop.',
+      source: 'Omron Wrist Cuff',
+    },
+    {
+      routeId: 'sausalito-angel-island-boat',
+      date: '2026-11-15',
+      startTime: '10:00 AM',
+      activityType: 'Boating',
+      riderCount: 7,
+      durationMin: 165,
+      avgHr: 96,
+      maxHr: 128,
+      sys: 117,
+      dia: 76,
+      wellness: {
+        stressReset: 5,
+        joyScore: 5,
+        mondayReadiness: 5,
+        note: 'Sailing Raccoon Strait feels like a full 48-hour vacation in one afternoon.',
+      },
+      notes: 'Steady 14-knot afternoon breeze past Angel Island Ayala Cove and Alcatraz channel.',
+      source: 'Garmin Quatix 7',
+    },
+    {
+      routeId: 'tahoe-alpine-ski-run',
+      date: '2026-11-08',
+      startTime: '08:15 AM',
+      activityType: 'Skiing',
+      riderCount: 11,
+      durationMin: 210,
+      avgHr: 138,
+      maxHr: 169,
+      sys: 124,
+      dia: 78,
+      wellness: {
+        stressReset: 5,
+        joyScore: 5,
+        mondayReadiness: 4,
+        note: 'Bluebird altitude laps + cozy lodge cocoa with the crew.',
+      },
+      notes: 'Morning snow carpool up to Siberia Crest and Shirley Lake bowls before cruising down.',
+      source: 'Garmin + Apple Watch',
+    },
+    {
+      routeId: 'crissy-field-waterfront-5k',
+      date: '2026-11-01',
+      startTime: '08:00 AM',
+      activityType: 'Running',
+      riderCount: 19,
+      durationMin: 56,
+      avgHr: 146,
+      maxHr: 171,
+      sys: 115,
+      dia: 73,
+      wellness: {
+        stressReset: 4,
+        joyScore: 5,
+        mondayReadiness: 5,
+        note: 'Easy conversational waterfront pace + Tartine pastry cooldown.',
+      },
+      notes: '19 weekend teammates jogging from Crissy Field East Beach under the Golden Gate to Fort Point.',
+      source: 'Apple Watch Series 10',
+    },
+  ];
+
+  const out: RideEvent[] = [];
+  for (const spec of specs) {
+    const route = routes.find((r) => r.id === spec.routeId);
+    if (!route) continue;
+    const attendees = riders.slice(0, spec.riderCount).map((r) => r.id);
+    const bio = attachSeedBiometrics(
+      route.elevationProfile,
+      spec.avgHr,
+      spec.maxHr,
+      spec.sys,
+      spec.dia,
+      spec.source
+    );
+    const avgSpeedMph = Number(
+      (route.distanceMi / (spec.durationMin / 60)).toFixed(1)
+    );
+    out.push({
+      id: `${spec.date}-${route.id}`,
+      title: `${route.name} — ${spec.activityType}`,
+      activityType: spec.activityType,
+      date: spec.date,
+      startTime: spec.startTime,
+      region: route.region,
+      routeId: route.id,
+      routeName: route.name,
+      distanceMi: route.distanceMi,
+      elevationGainFt: route.elevationGainFt,
+      durationMin: spec.durationMin,
+      avgSpeedMph,
+      riderCount: spec.riderCount,
+      attendeeIds: attendees,
+      topClimbers: [],
+      notes: spec.notes,
+      path: route.path,
+      elevationProfile: bio.elevationProfile,
+      avgHeartRateBpm: spec.avgHr,
+      maxHeartRateBpm: spec.maxHr,
+      avgSystolicMmHg: spec.sys,
+      avgDiastolicMmHg: spec.dia,
+      biometricSamples: bio.biometricSamples,
+      wellnessCheckIn: spec.wellness,
+      coverImage: route.coverImage,
+      status: 'completed',
+      recordedBy: route.createdBy,
+    });
+  }
+  return out;
 }
 
 export function buildSeedEvents(routes: CyclingRoute[], riders: RiderMember[]): RideEvent[] {
@@ -378,7 +881,7 @@ export function buildSeedEvents(routes: CyclingRoute[], riders: RiderMember[]): 
     {date: '2026-10-03', status: 'completed' as const, routeIdx: 2, count: 85, notes: 'Brisk morning roll past Crystal Springs Reservoir and Hillsborough.'},
   ];
 
-  return saturdays.map((sat, idx) => {
+  const cyclingEvents: RideEvent[] = saturdays.map((sat, idx) => {
     const route = routes[sat.routeIdx];
     const attendees = riders.slice(0, sat.count).map((r) => r.id);
     const topClimbers = riders.slice(idx % 5, (idx % 5) + 3).map((r, cIdx) => ({
@@ -392,10 +895,22 @@ export function buildSeedEvents(routes: CyclingRoute[], riders: RiderMember[]): 
     const distanceMi = Number((route.distanceMi + distJitter).toFixed(1));
     const durationMin = route.estimatedDurationMin + (idx % 4) * 3 - 4;
     const avgSpeedMph = Number((distanceMi / (durationMin / 60)).toFixed(1));
+    const isCompleted = sat.status === 'completed';
+    const bio = isCompleted
+      ? attachSeedBiometrics(
+          route.elevationProfile,
+          139 + (idx % 8),
+          172 + (idx % 7),
+          119 - (idx % 4),
+          76 - (idx % 3),
+          'BLE Chest Strap + Apple Watch'
+        )
+      : null;
 
     return {
       id: `${sat.date}-${route.id}`,
-      title: `${route.name} — Saturday Ride`,
+      title: `${route.name} — Weekend Ride`,
+      activityType: 'Cycling',
       date: sat.date,
       startTime: '07:30 AM',
       region: route.region as BayAreaRegion,
@@ -410,10 +925,27 @@ export function buildSeedEvents(routes: CyclingRoute[], riders: RiderMember[]): 
       topClimbers,
       notes: sat.notes,
       path: route.path,
-      elevationProfile: route.elevationProfile,
+      elevationProfile: bio ? bio.elevationProfile : route.elevationProfile,
+      ...(isCompleted && bio
+        ? {
+            avgHeartRateBpm: 139 + (idx % 8),
+            maxHeartRateBpm: 172 + (idx % 7),
+            avgSystolicMmHg: 119 - (idx % 4),
+            avgDiastolicMmHg: 76 - (idx % 3),
+            biometricSamples: bio.biometricSamples,
+            wellnessCheckIn: {
+              stressReset: 5,
+              joyScore: idx % 2 === 0 ? 5 : 4,
+              mondayReadiness: 5,
+              note: 'Strong Saturday crew climb followed by espresso & social recovery.',
+            },
+          }
+        : {}),
       coverImage: route.coverImage,
       status: sat.status,
       recordedBy: riders[idx % 8].name,
     };
   });
+
+  return [...cyclingEvents, ...buildMultiSportSeedEvents(routes, riders)];
 }

@@ -1,37 +1,37 @@
-# Bay Peloton — Personal iPhone Bike Club App & Federated Team Hub
+# Weekend Pulse — Weekend Team Sports Social, Health & Recharge PWA
 
-**Bay Peloton** is a free, owner-hosted web app and installable **iPhone Home Screen PWA** built for a San Francisco Bay Area Saturday cycling group (weekly 2.5–3 hour, 25–30 mile rides across Marin, Peninsula, East Bay, and San Francisco).
+**Weekend Pulse** is a free, owner-hosted web app and installable **iPhone Home Screen PWA** built for **weekend team sports social & work-life health balance**. Busy weeks deserve joyful recovery: gather friends on weekends for **Cycling, Hiking, Golf, Driving, Boating, Skiing, Running, or Other Sports**, log shared GPS routes and elevation climbs with **wearable heart rate & blood pressure health**, and start Monday recharged.
 
-Instead of paying for a central database, **every rider runs their own personal Bay Peloton website + iPhone Home Screen app**:
+Instead of paying for a central database, **every crew member runs their own personal Weekend Pulse website + iPhone Home Screen app**:
+- **Front-Page Weekend Sport Flashcards**: Launch straight into Live GPS or filtered session logs from one interactive flashcard per sport (front: sessions, miles, climbing `+ft`, avg `bpm` / `mmHg`; back: Google routing mode & wellness specs).
+- **Wearable Biometrics Grounded in GPS & Elevation**: Stream live Heart Rate over **Web Bluetooth (`0x180D` / `0x2A37`)**, import **Apple Watch / Garmin / Strava GPX** files with `<gpxtpx:hr>` and blood pressure extensions, or log GPS/elevation-stamped **Heart Rate (bpm)** and **Blood Pressure (`SYS/DIA mmHg`)** check-ins to monitor cardiovascular recovery and work-life health balance.
 - **Only you can update data on your website** (protected by a first-run **Owner Passcode** or `OWNER_PASSCODE` environment variable).
-- **You upload ride videos to your own YouTube account** directly from your browser via Google OAuth.
-- **Zero database fees**: All trips, routes, and teammate links are stored as structured JSON files (`data/events/*.json`, `data/routes/*.json`, `data/teammates.json`) paired with browser **IndexedDB** for offline iPhone GPS recovery.
-- **Link every rider's home app together as one team**: Add links to your teammates' personal websites in **Team Hub**, sync everyone's public `/api/team/feed`, and view combined group mileage, climbing, and YouTube ride videos in one place.
+- **You upload weekend recap videos to your own YouTube account** directly from your browser via Google OAuth (complete with sport badge + HR/BP overlays).
+- **Zero database fees**: All trips, routes, biometrics, and teammate links are stored as structured JSON files (`data/events/*.json`, `data/routes/*.json`, `data/teammates.json`) paired with browser **IndexedDB** for offline iPhone GPS recovery.
+- **Federated Weekend Crew Hub**: Add links to friends' personal websites in **Team Hub**, sync everyone's public `/api/team/feed` (`bay-peloton-feed-v1`), and share combined group mileage, climbing, and joyful weekend recaps in one place.
 
 ---
 
 ## Features
 
-- **100% Offline PWA & Trail Map**:
-  - Service Worker (`vite-plugin-pwa` + Workbox) precaches the app shell, icons, fonts, images, and caches `/api/*` data (`NetworkFirst`), paired with a **Prepare Offline** 1-tap pre-cache button.
-  - Automatically falls back to a **100% Offline Vector Trail & GPS Map** with cached route elevation interpolation when cell service drops in Marin or Skyline redwoods.
-  - Queues finished rides, custom routes, and YouTube links into an **IndexedDB Outbox** and automatically syncs them when back online.
-- **Install to iPhone Home Screen (PWA)**: Includes Apple Touch Icon (`180x180`), Web App Manifest, offline service worker, and an in-app **Add to iPhone Home** guide (`Safari -> Share -> Add to Home Screen`).
-- **Live iPhone GPS + Google Maps Elevation & Routes**:
+- **Per-Sport Front-Page Flashcards & Mission Page**:
+  - Dedicated interactive flashcards for **Cycling, Hiking, Golf, Driving, Boating, Skiing, Running, and Other Sport**, each showing live distance, climbing, and heart-rate/BP stats plus a card-flip specs view and 1-tap **Start GPS** / **Logs** launch.
+  - Built-in **Mission** tab articulating open data ownership, wearable-terrain correlation, and $0/month sustainability.
+- **Multi-Sport GPS + Multi-Modal Google Maps Routes & Elevation**:
   - Reads `navigator.geolocation.watchPosition` (coordinates + GPS altitude) and supplements missing/noisy altitude with **Google Maps Elevation API**.
-  - Build and share custom Bay Area bicycling loops using **Google Maps Routes API (`BICYCLING`)** and **96-sample elevation profiles**.
-  - Includes a Bay Area Ride Simulator for testing routes on desktop.
-- **In-Browser Ride Recap Video & Personal YouTube Upload**:
-  - Renders a 1280×720 animated GPS trace + elevation profile recap video in the browser using HTML5 Canvas + `MediaRecorder` (cached in IndexedDB).
-  - Sign in with **your own Google / YouTube account** (with account switching) and upload straight to YouTube, automatically saving the YouTube link into that ride's JSON file.
-- **Searchable History, Club Dashboard & 100-Rider Leaderboards**:
-  - Track total club distance, total elevation gain, weekly climbing charts, and searchable past events.
-  - Browse, search, and sort the 100-rider Bay Area roster by distance, elevation gain, Saturday attendance, and top pace.
-- **Owner-Only Edit Protection + Federated Team Hub**:
-  - Public visitors can view your dashboard, routes, elevation charts, and watch YouTube videos, while all write actions require your **Owner Passcode**.
-  - Every deployed app exposes a public read-only `GET /api/team/feed` endpoint so teammates can link and sync each other's apps into one shared peloton network (plus export/import `bay-peloton-team-links.json`).
-
----
+  - Build and share custom routes using **Google Maps Routes API** (`BICYCLING` for cycling, `WALKING` for hiking/golf/running, `DRIVING` for road/canyon trips) and **96-sample elevation profiles**, or track freeform routes for boating, skiing, and custom sports.
+- **Wearable Heart Rate & Blood Pressure Integration**:
+  - Pair Bluetooth LE chest straps, armbands, or watches directly in Chrome/Android/desktop via **Web Bluetooth (`heart_rate` service `0x180D`)**.
+  - Import GPX files exported from **Apple Health / Apple Watch / Garmin / Wahoo** (`<gpxtpx:hr>`, `<hr>`, `<sys>`, `<dia>`) and plot Heart Rate (bpm) right over the interactive Elevation Profile chart.
+  - Record timestamped HR & Blood Pressure (`SYS/DIA mmHg`) check-ins pinned to exact GPS coordinates and elevation during live tracking.
+- **100% Offline PWA & Vector Trail Map**:
+  - Service Worker (`vite-plugin-pwa` + Workbox) precaches the app shell and `/api/*` data (`NetworkFirst`), paired with a **Prepare Offline** 1-tap pre-cache button.
+  - Automatically falls back to an **Offline Vector Trail & GPS Map** with cached route elevation interpolation when cell service drops, and queues completed trips & biometrics into an **IndexedDB Outbox**.
+- **In-Browser Telemetry Recap Video & Personal YouTube Upload**:
+  - Renders a 1280×720 animated GPS trace + elevation profile + sport & wearable HR/BP overlay video in the browser using HTML5 Canvas + `MediaRecorder`.
+  - Sign in with **your own Google / YouTube account** (with account switching) and upload straight to YouTube.
+- **Searchable Archive, 100-Member Leaderboard & Owner Lock**:
+  - Filter trips by sport, region, date, or YouTube video status (`GET /api/events?activity=...`), inspect elevation vs. HR/BP tables in **Event Detail**, and keep visitor views read-only via scrypt + HMAC Bearer authentication.
 
 ## API Cost & Per-Event Breakdown
 
@@ -39,7 +39,7 @@ For a typical weekly Saturday ride (**2.5–3 hours, 25–30 miles**), the real-
 
 ### 1. Service-by-Service Pricing
 
-| Service / API | Tier & Free Monthly Cap | Rate After Free Cap | When Bay Peloton Calls It |
+| Service / API | Tier & Free Monthly Cap | Rate After Free Cap | When Weekend Pulse Calls It |
 | :--- | :--- | :--- | :--- |
 | **Maps JavaScript API** (*Dynamic Maps*) | **10,000** map loads / month (Essentials) | **$7.00** per 1,000 loads | Only when an online map view mounts (Live Ride tab, Route Builder, or Event Detail modal). Dashboard, Archive, Leaderboard, Team Hub, and offline vector map = **0 calls**. |
 | **Routes API** (`Route.computeRoutes` *Essentials*) | **10,000** calls / month (Essentials) | **$5.00** per 1,000 calls | **1 call** only when clicking **Calculate Google Maps Route** to create a brand-new route. Re-riding or sharing saved routes = **0 calls**. |
@@ -101,25 +101,26 @@ After your 1st-time setup, you never need to fork again. Each week, pick whichev
 
 Open your existing app project in Google AI Studio and paste either prompt below:
 
-#### Prompt A — Add a Brand-New Weekly Saturday Route
+#### Prompt A — Add a Brand-New Multi-Sport Route
 ```text
-Add a new Saturday Bay Area cycling route to my Bay Peloton app:
+Add a new multi-sport Bay Area route to my Weekend Pulse app:
+- Sport / Activity: [Cycling / Hiking / Golf / Driving / Boating / Skiing / Running / Other Sport]
 - Route Name: [e.g., Woodside Bakery to Skyline & Kings Mountain Loop]
 - Region: [Marin / Peninsula / East Bay / San Francisco / South Bay]
 - Meetup Spot: [e.g., Robert's Market, Woodside, CA]
-- Route Stops: [Start location -> Climb / Scenic waypoint -> Coffee finish]
-- Target Ride: [~25-30 miles, 2.5-3 hours]
+- Route Stops: [Start location -> Climb / Scenic waypoint -> Finish]
+- Target Trip: [~25-30 miles or trail distance]
 
-Compute real cycling geometry and elevation samples using Google Maps Routes & Elevation (never guess coordinates), save the route in server/seedData.ts and data/routes/, and make it available in the Dashboard and Live Ride selector.
+Compute real path geometry and elevation samples using Google Maps Routes (BICYCLING / WALKING / DRIVING) & Elevation (never guess coordinates), save the route in server/seedData.ts and data/routes/, and make it available in the Dashboard flashcards and Live Track selector.
 ```
 
-#### Prompt B — Clone Another Rider's Route to Your Site
+#### Prompt B — Clone Another Member's Route to Your Site
 ```text
-Clone a cycling route from my teammate's Bay Peloton website onto my personal site:
+Clone a route from my teammate's Weekend Pulse website onto my personal site:
 - Teammate Website URL (or shared ?route= link): [PASTE TEAMMATE URL HERE]
 - Route Name to Clone: [ROUTE NAME]
 
-Fetch their public /api/routes JSON, copy that route's path, waypoints, distance, and elevation profile into my data/routes/ folder (and server/seedData.ts), and keep all my existing rides, owner passcode, and teammate links intact.
+Fetch their public /api/routes JSON, copy that route's sport activityType, path, waypoints, distance, and elevation profile into my data/routes/ folder (and server/seedData.ts), and keep all my existing trips, biometrics, owner passcode, and teammate links intact.
 ```
 
 ---
@@ -129,27 +130,27 @@ Fetch their public /api/routes JSON, copy that route's path, waypoints, distance
 If someone wants to recreate the entire app from a blank Google AI Studio project instead of forking on GitHub, paste this prompt:
 
 ```text
-Build a personal cycling club web app and installable iPhone Home Screen PWA called "[MY NAME]'s Bay Peloton" for our San Francisco Bay Area Saturday cycling group (weekly 2.5–3 hour, 25–30 mile rides across Marin, Peninsula, East Bay, and SF).
+Build a personal weekend team sports social web app and installable iPhone Home Screen PWA called "[MY NAME]'s Weekend Pulse" to help busy friends recharge outdoors and balance work life with personal health.
 
 Core architecture & storage (keep it free, no Firestore or paid SQL DB):
 - Use an Express + Vite + React + TypeScript + Tailwind CSS backend/frontend on port 3000.
 - Store structured JSON files on disk in ./data/ (one JSON file per trip in data/events/*.json, routes in data/routes/*.json, group roster in data/riders.json, my profile in data/owner-profile.json, and teammate links in data/teammates.json).
 - Cache routes, events, offline GPS breadcrumbs, and generated recap videos in browser IndexedDB.
-- Enforce an Owner-Only write lock using a server-side OWNER_PASSCODE (or first-run "Claim Owner Passcode" UI with scrypt hashing + in-memory HMAC Bearer token) so visitors can view my rides and watch YouTube videos, while only I can edit or add rides, routes, and teammate links.
+- Enforce an Owner-Only write lock using a server-side OWNER_PASSCODE (or first-run "Claim Owner Passcode" UI with scrypt hashing + in-memory HMAC Bearer token) so visitors can view my trips and watch YouTube videos, while only I can edit or add sessions, routes, and crew links.
 
 Maps, GPS & Elevation:
-- Integrate Google Maps Platform (@vis.gl/react-google-maps) with Maps JavaScript API, AdvancedMarkerElement, Routes API (Route.computeRoutes with travelMode: 'BICYCLING'), and Elevation API (ElevationService.getElevationAlongPath & getElevationForLocations).
-- Read live iPhone GPS via navigator.geolocation.watchPosition, enrich altitude with Google Maps Elevation API, draw live elevation profiles, and include a Bay Area Route Simulator.
+- Integrate Google Maps Platform (@vis.gl/react-google-maps) with Maps JavaScript API, AdvancedMarkerElement, Routes API (Route.computeRoutes with BICYCLING / WALKING / DRIVING), and Elevation API (ElevationService.getElevationAlongPath & getElevationForLocations).
+- Read live iPhone GPS via navigator.geolocation.watchPosition, enrich altitude with Google Maps Elevation API, draw live elevation + heart rate charts, and include a Route Simulator.
 
 Video Recap & Personal YouTube Upload:
-- Generate an animated 1280x720 route flyover & elevation profile recap video in-browser (Canvas + MediaRecorder).
+- Generate an animated 1280x720 route flyover & elevation/HR recap video in-browser (Canvas + MediaRecorder).
 - Allow signing in with my own personal Google / YouTube account (OAuth scopes youtube.upload and youtube.readonly, keeping the OAuth token strictly in JS memory with an option to switch accounts) and uploading directly to my YouTube channel, saving the YouTube watch link onto the event JSON.
 
 iPhone PWA & Team Federation:
 - Configure vite-plugin-pwa with 180x180 apple-touch-icon, 192x192 and 512x512 icons, and an explicit "Add to iPhone Home" guide in the UI.
-- Include a Dashboard (total distance & elevation gain), Searchable Past Events archive, 100-rider Leaderboards, and a "Team Hub" tab.
-- Expose a public read-only GET /api/team/feed JSON endpoint (schema: "bay-peloton-feed-v1") with my rider profile, totals, and recent ride YouTube links.
-- In Team Hub, let me add links to my teammates' personal Bay Peloton website URLs, sync their /api/team/feed safely (blocking private/loopback SSRF targets), combine our team mileage/elevation totals, and export/import a team-links JSON file so our whole group stays connected.
+- Include Front-Page Sport Flashcards, Searchable Past Sessions archive, 100-member Leaderboards, and a "Team Hub" tab.
+- Expose a public read-only GET /api/team/feed JSON endpoint (schema: "bay-peloton-feed-v1") with my crew profile, totals, and recent YouTube links.
+- In Team Hub, let me add links to my teammates' personal Weekend Pulse website URLs, sync their /api/team/feed safely (blocking private/loopback SSRF targets), combine our crew mileage/elevation totals, and export/import a team-links JSON file so our whole group stays connected.
 ```
 
 ---
@@ -199,7 +200,7 @@ npm start
 1. Open your deployed website URL in **Safari** on your iPhone (or tap **Add to iPhone Home** in the app's hero banner or **Team Hub**).
 2. Tap the **Share** icon in Safari's bottom toolbar.
 3. Scroll down and tap **Add to Home Screen** -> **Add**.
-4. Launch **Bay Peloton** from your Home Screen icon. Allow Location Services when starting a Saturday ride so Safari/PWA can read live GPS & elevation.
+4. Launch **Weekend Pulse** from your Home Screen icon. Allow Location Services when starting a weekend session so Safari/PWA can read live GPS & elevation.
 
 ---
 
@@ -215,30 +216,34 @@ npm start
 ## Project Structure
 
 ```text
-├── server.ts                  # Express server, structured JSON persistence, owner auth & /api/team/feed
+├── server.ts                      # Express + Vite HTTP/WS server, structured JSON persistence, owner auth & /api/team/feed
 ├── server/
-│   ├── seedData.ts            # Bay Area 25-30 mi Saturday routes, 100 riders, and sample events
-│   └── security.ts            # scrypt passcode claim/verify, HMAC Bearer tokens, SSRF URL validator
-├── data/                      # Structured JSON files created at runtime (one JSON file per trip)
+│   ├── seedData.ts                # Bay Area multi-sport seed routes, 100 members, and sample events
+│   └── security.ts                # scrypt passcode claim/verify, HMAC Bearer tokens, SSRF URL validator
+├── data/                          # Structured JSON files created at runtime (one JSON file per trip)
 ├── src/
-│   ├── App.tsx                # Top-level app shell, Google Maps APIProvider, 5-tab mobile/desktop nav
+│   ├── App.tsx                    # Top-level app shell, Google Maps APIProvider, responsive nav
+│   ├── types/cycling.ts           # ActivityType, BiometricSample, CyclingRoute, RideEvent, OwnerProfile types
 │   ├── components/
-│   │   ├── DashboardView.tsx      # Club distance/elevation totals, weekly chart, routes & recent videos
-│   │   ├── LiveRideTracker.tsx    # Real-time iPhone GPS, Ride Simulator & Google Routes/Elevation builder
-│   │   ├── EventsArchiveView.tsx  # Searchable Saturday history + JSON export/import
-│   │   ├── EventDetailModal.tsx   # Map, elevation profile, Canvas video generator & YouTube upload
-│   │   ├── LeaderboardView.tsx    # 100-rider group roster & sortable rankings
-│   │   ├── TeamHubView.tsx        # Personal site profile, owner lock & federated teammate website links
+│   │   ├── DashboardView.tsx      # Front-page per-sport flashcards, club totals, weekly chart & recent recaps
+│   │   ├── LiveRideTracker.tsx    # Multi-sport GPS, Web Bluetooth HR, BP check-ins, GPX & Google Routes builder
+│   │   ├── EventsArchiveView.tsx  # Searchable multi-sport trip history + JSON/GPX export/import
+│   │   ├── EventDetailModal.tsx   # Map, dual elevation/HR chart, BP correlation, Canvas video & YouTube upload
+│   │   ├── LeaderboardView.tsx    # 100-member roster & sortable rankings
+│   │   ├── TeamHubView.tsx        # Personal site profile, owner lock, backup/restore & federated node links
+│   │   ├── MissionView.tsx        # Platform mission, wearable telemetry philosophy & heritage pace groups
+│   │   ├── ArchitectureModal.tsx  # In-app system architecture, prompt library & API cost breakdown
 │   │   ├── OwnerAuthModal.tsx     # First-run owner passcode claim & unlock dialog
 │   │   ├── PWAInstallButton.tsx   # iPhone Home Screen install modal & offline banner
 │   │   ├── BayAreaMap.tsx         # Google Maps JS API, Routes API & Elevation API hooks
-│   │   └── ElevationProfileChart.tsx
+│   │   └── ElevationProfileChart.tsx  # Interactive elevation + Heart Rate (bpm) overlay chart
 │   └── services/
-│       ├── indexedDb.ts           # Offline caching for routes, events, GPS tracks & video blobs
+│       ├── wearableBluetooth.ts   # Web Bluetooth GATT Heart Rate (0x180D / 0x2A37) streaming client
+│       ├── indexedDb.ts           # Offline caching for routes, events, GPS/biometric drafts & video blobs
 │       ├── ownerSession.ts        # In-memory Bearer token session & ownerFetch wrapper
 │       ├── youtubeAuth.ts         # Personal Google Sign-In & YouTube resumable upload
-│       ├── videoGenerator.ts      # 1280x720 Canvas + MediaRecorder recap generator
-│       └── geoUtils.ts            # Haversine distance, climb gain & trip JSON helpers
+│       ├── videoGenerator.ts      # 1280x720 Canvas + MediaRecorder recap generator (with sport & HR/BP HUD)
+│       └── geoUtils.ts            # Haversine distance, climb gain, GPX <hr>/<sys>/<dia> parser & exporter
 └── .env.example
 ```
 

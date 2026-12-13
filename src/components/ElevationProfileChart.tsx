@@ -42,6 +42,13 @@ export function ElevationProfileChart({
     0.1
   );
 
+  const hrSamples = samples
+    .map((s) => s.heartRateBpm)
+    .filter((v): v is number => v !== undefined);
+  const hasHeartRate = hrSamples.length >= 2;
+  const minHr = hasHeartRate ? Math.max(40, Math.min(...hrSamples) - 8) : 60;
+  const maxHr = hasHeartRate ? Math.max(...hrSamples, minHr + 25) : 180;
+
   const points = samples.map((s, idx) => {
     const x =
       padL +
@@ -49,7 +56,13 @@ export function ElevationProfileChart({
         innerW;
     const normY = (s.elevationFt - minElev) / (maxElev - minElev);
     const y = padT + innerH - normY * innerH;
-    return {x, y, sample: s};
+    const hrY =
+      hasHeartRate && s.heartRateBpm !== undefined
+        ? padT +
+          innerH -
+          ((s.heartRateBpm - minHr) / (maxHr - minHr)) * innerH
+        : null;
+    return {x, y, hrY, sample: s};
   });
 
   const linePath = points
@@ -58,6 +71,19 @@ export function ElevationProfileChart({
   const areaPath = `${linePath} L ${points[points.length - 1].x.toFixed(1)} ${(
     padT + innerH
   ).toFixed(1)} L ${points[0].x.toFixed(1)} ${(padT + innerH).toFixed(1)} Z`;
+
+  let hrLinePath = '';
+  if (hasHeartRate) {
+    let started = false;
+    hrLinePath = points
+      .filter((p): p is typeof p & {hrY: number} => p.hrY !== null)
+      .map((p) => {
+        const cmd = started ? 'L' : 'M';
+        started = true;
+        return `${cmd} ${p.x.toFixed(1)} ${p.hrY.toFixed(1)}`;
+      })
+      .join(' ');
+  }
 
   const peakPt = points.reduce(
     (best, cur) => (cur.sample.elevationFt > best.sample.elevationFt ? cur : best),
@@ -97,6 +123,19 @@ export function ElevationProfileChart({
 
   return (
     <div className="relative w-full select-none">
+      {hasHeartRate && (
+        <div className="mb-1 flex items-center justify-end gap-4 text-[11px] font-medium text-slate-600 px-1">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-3 h-0.5 bg-amber-600 inline-block" />
+            Elevation (ft)
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-3 h-0.5 bg-rose-600 inline-block" />
+            Heart Rate ({Math.round(minHr + 8)}–{Math.round(maxHr)} bpm)
+          </span>
+        </div>
+      )}
+
       <svg
         viewBox={`0 0 ${width} ${height}`}
         className="w-full h-auto overflow-visible touch-pan-y"
@@ -165,6 +204,19 @@ export function ElevationProfileChart({
           strokeLinejoin="round"
         />
 
+        {/* Heart Rate overlay curve */}
+        {hrLinePath && (
+          <path
+            d={hrLinePath}
+            fill="none"
+            stroke="#E11D48"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            strokeOpacity="0.9"
+          />
+        )}
+
         {/* Peak callout */}
         <circle cx={peakPt.x} cy={peakPt.y} r="3.5" fill="#0F172A" />
         <text
@@ -196,6 +248,16 @@ export function ElevationProfileChart({
               stroke="#FFFFFF"
               strokeWidth="2"
             />
+            {activePt.hrY !== null && (
+              <circle
+                cx={activePt.x}
+                cy={activePt.hrY}
+                r="4.5"
+                fill="#E11D48"
+                stroke="#FFFFFF"
+                strokeWidth="2"
+              />
+            )}
           </g>
         )}
 
@@ -220,6 +282,9 @@ export function ElevationProfileChart({
             {activePt.sample.elevationFt.toLocaleString()} ft
             {activePt.sample.gradePct !== undefined
               ? ` · ${activePt.sample.gradePct > 0 ? '+' : ''}${activePt.sample.gradePct}% grade`
+              : ''}
+            {activePt.sample.heartRateBpm !== undefined
+              ? ` · ${activePt.sample.heartRateBpm} bpm`
               : ''}
           </span>
         </div>

@@ -461,7 +461,8 @@ export function useGoogleRouteBuilder() {
     async (
       origin: string | google.maps.LatLngLiteral,
       destination: string | google.maps.LatLngLiteral,
-      intermediates: Array<string | google.maps.LatLngLiteral> = []
+      intermediates: Array<string | google.maps.LatLngLiteral> = [],
+      travelMode: 'BICYCLING' | 'WALKING' | 'DRIVING' = 'BICYCLING'
     ): Promise<{
       path: Array<{lat: number; lng: number}>;
       distanceMi: number;
@@ -474,7 +475,7 @@ export function useGoogleRouteBuilder() {
         return null;
       }
 
-      const key = JSON.stringify({origin, destination, intermediates});
+      const key = JSON.stringify({origin, destination, intermediates, travelMode});
       if (lastRequestKeyRef.current === key && isComputing) return null;
       lastRequestKeyRef.current = key;
 
@@ -488,13 +489,13 @@ export function useGoogleRouteBuilder() {
           ...(intermediates.length > 0
             ? {intermediates: intermediates.map((loc) => ({location: loc}))}
             : {}),
-          travelMode: 'BICYCLING',
+          travelMode,
           fields: ['path', 'distanceMeters', 'durationMillis', 'viewport'],
         };
 
         const {routes} = await routesLib.Route.computeRoutes(request);
         if (!routes || routes.length === 0) {
-          setError('No cycling route found between those Bay Area points.');
+          setError(`No ${travelMode.toLowerCase()} route found between those points.`);
           return null;
         }
 
@@ -513,9 +514,11 @@ export function useGoogleRouteBuilder() {
           ? Number((primary.distanceMeters / 1609.344).toFixed(1))
           : computeTrackDistanceMi(rawPath);
 
+        const defaultMph =
+          travelMode === 'DRIVING' ? 35 : travelMode === 'WALKING' ? 3.2 : 11.5;
         const estimatedDurationMin = primary.durationMillis
-          ? Math.max(45, Math.round(primary.durationMillis / 60000))
-          : Math.round((distanceMi / 11.5) * 60);
+          ? Math.max(10, Math.round(primary.durationMillis / 60000))
+          : Math.round((distanceMi / defaultMph) * 60);
 
         // Downsample vertices to <= 250 for ElevationService path request
         const step = Math.max(1, Math.floor(rawPath.length / 200));

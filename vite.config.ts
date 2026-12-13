@@ -15,10 +15,10 @@ export default defineConfig(() => {
         includeAssets: ['icon.svg', 'apple-touch-icon.png'],
         manifest: {
           id: '/',
-          name: 'Bay Peloton Saturday Rides',
-          short_name: 'Bay Peloton',
+          name: 'Weekend Pulse',
+          short_name: 'WeekendPulse',
           description:
-            'Bay Area Saturday cycling group tracker with live GPS, Google Maps elevation profiles, 100-rider leaderboards, and YouTube ride recap videos.',
+            'Weekend team sports social app to stay healthier, joyful, and recharged for the work week—GPS routes, elevation, and wearable heart rate & blood pressure.',
           theme_color: '#0F172A',
           background_color: '#F8FAFC',
           display: 'standalone',

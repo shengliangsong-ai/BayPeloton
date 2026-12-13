@@ -1,8 +1,11 @@
 import {
+  Activity,
+  Bluetooth,
   Check,
   Compass,
   Download,
   Flag,
+  Heart,
   Lock,
   Pause,
   Pencil,
@@ -18,7 +21,9 @@ import {
 } from 'lucide-react';
 import {useEffect, useMemo, useRef, useState} from 'react';
 import type {
+  ActivityType,
   BayAreaRegion,
+  BiometricSample,
   CyclingRoute,
   ElevationSample,
   LatLngPoint,
@@ -28,23 +33,59 @@ import type {
 import {
   buildElevationSamplesFromPoints,
   computeElevationGainFt,
+  computeRouteProgressAndGrade,
   computeTrackDistanceMi,
   downloadRouteGpx,
   formatDuration,
   interpolateElevationFromProfile,
   metersToFeet,
   parseGpxText,
+  parseHealthCsvText,
 } from '../services/geoUtils';
 import {idbCache} from '../services/indexedDb';
 import {isLikelyOfflineError} from '../services/offlineSync';
 import {OwnerAuthRequiredError, ownerFetch} from '../services/ownerSession';
+import {
+  type BleHeartRateSession,
+  connectBleHeartRateMonitor,
+  isWebBluetoothSupported,
+} from '../services/wearableBluetooth';
 import {BayAreaMap, useGoogleRouteBuilder} from './BayAreaMap';
 import {ElevationProfileChart} from './ElevationProfileChart';
+
+const ACTIVITY_TYPES: ActivityType[] = [
+  'Cycling',
+  'Hiking',
+  'Golf',
+  'Driving',
+  'Boating',
+  'Skiing',
+  'Running',
+  'Other Sport',
+];
+
+function getGoogleTravelMode(
+  activity: ActivityType
+): 'BICYCLING' | 'WALKING' | 'DRIVING' | null {
+  switch (activity) {
+    case 'Cycling':
+      return 'BICYCLING';
+    case 'Hiking':
+    case 'Golf':
+    case 'Running':
+      return 'WALKING';
+    case 'Driving':
+      return 'DRIVING';
+    default:
+      return null;
+  }
+}
 
 interface LiveRideTrackerProps {
   routes: CyclingRoute[];
   riders: RiderMember[];
   initialRouteId?: string | null;
+  initialActivity?: ActivityType | null;
   isOwner?: boolean;
   onRouteCreated: (route: CyclingRoute) => void;
   onRouteUpdated?: (route: CyclingRoute) => void;
@@ -59,6 +100,7 @@ export function LiveRideTracker({
   routes,
   riders,
   initialRouteId,
+  initialActivity = null,
   isOwner = false,
   onRouteCreated,
   onRouteUpdated,
@@ -81,12 +123,26 @@ export function LiveRideTracker({
     }
   }, [initialRouteId, routes]);
 
+  const [regionFilter, setRegionFilter] = useState<'all' | BayAreaRegion>('all');
+
+  const filteredRoutes = useMemo(() => {
+    if (regionFilter === 'all') return routes;
+    return routes.filter((r) => r.region === regionFilter);
+  }, [routes, regionFilter]);
+
   const activeRoute = useMemo(
-    () => routes.find((r) => r.id === selectedRouteId) ?? routes[0],
-    [routes, selectedRouteId]
+    () =>
+      filteredRoutes.find((r) => r.id === selectedRouteId) ??
+      routes.find((r) => r.id === selectedRouteId) ??
+      filteredRoutes[0] ??
+      routes[0],
+    [filteredRoutes, routes, selectedRouteId]
   );
 
-  // Live GPS tracking state
+  // Live GPS & Multi-Sport tracking state
+  const [activityType, setActivityType] = useState<ActivityType>(
+    initialActivity ?? activeRoute?.activityType ?? 'Cycling'
+  );
   const [trackingState, setTrackingState] = useState<'idle' | 'active' | 'paused'>('idle');
   const [sourceType, setSourceType] = useState<'gps' | 'sim'>('gps');
   const [locationConsent, setLocationConsent] = useState(false);
@@ -102,10 +158,23 @@ export function LiveRideTracker({
   const [autoPaused, setAutoPaused] = useState(false);
   const [voiceCuesEnabled, setVoiceCuesEnabled] = useState(false);
 
+  // Wearable Biometrics (Live BLE Heart Rate + Timestamped HR & Blood Pressure Check-Ins)
+  const [liveHeartRateBpm, setLiveHeartRateBpm] = useState<number | null>(null);
+  const [bleDeviceName, setBleDeviceName] = useState<string | null>(null);
+  const [bleConnecting, setBleConnecting] = useState(false);
+  const [bleError, setBleError] = useState<string | null>(null);
+  const [biometricSamples, setBiometricSamples] = useState<BiometricSample[]>([]);
+  const [hrInput, setHrInput] = useState('');
+  const [sysInput, setSysInput] = useState('');
+  const [diaInput, setDiaInput] = useState('');
+  const [bioNoteInput, setBioNoteInput] = useState('');
+  const [bioStatusMsg, setBioStatusMsg] = useState<string | null>(null);
+
   // Route Edit / Delete state
   const [editingRoute, setEditingRoute] = useState(false);
   const [confirmDeleteRoute, setConfirmDeleteRoute] = useState(false);
   const [editRouteName, setEditRouteName] = useState('');
+  const [editRouteActivity, setEditRouteActivity] = useState<ActivityType>('Cycling');
   const [editRouteRegion, setEditRouteRegion] = useState<BayAreaRegion>('Marin');
   const [editRouteMeetup, setEditRouteMeetup] = useState('');
   const [editRouteDesc, setEditRouteDesc] = useState('');
@@ -119,10 +188,17 @@ export function LiveRideTracker({
   const [tripNotes, setTripNotes] = useState('');
   const [selectedAttendeeIds, setSelectedAttendeeIds] = useState<string[]>([]);
   const [attendeeSearch, setAttendeeSearch] = useState('');
+  const [stressReset, setStressReset] = useState<number>(5);
+  const [joyScore, setJoyScore] = useState<number>(5);
+  const [mondayReadiness, setMondayReadiness] = useState<number>(5);
+  const [wellnessNote, setWellnessNote] = useState('');
   const [savingTrip, setSavingTrip] = useState(false);
 
   // Route Builder state (Google Routes API + Elevation API)
   const [newRouteName, setNewRouteName] = useState('');
+  const [newRouteActivity, setNewRouteActivity] = useState<ActivityType>(
+    initialActivity ?? 'Cycling'
+  );
   const [newRouteRegion, setNewRouteRegion] = useState<BayAreaRegion>('Marin');
   const [originText, setOriginText] = useState('Sausalito Ferry Landing, CA');
   const [waypointText, setWaypointText] = useState('Hawk Hill, Mill Valley, CA');
@@ -135,6 +211,8 @@ export function LiveRideTracker({
     elevationProfile: ElevationSample[];
   } | null>(null);
   const [savingRoute, setSavingRoute] = useState(false);
+  const [importingRouteGpx, setImportingRouteGpx] = useState(false);
+  const [routeBuilderError, setRouteBuilderError] = useState<string | null>(null);
 
   const watchIdRef = useRef<number | null>(null);
   const simTimerRef = useRef<number | null>(null);
@@ -142,8 +220,13 @@ export function LiveRideTracker({
   const lastElevLookupRef = useRef<number>(0);
   const wakeLockRef = useRef<{release: () => Promise<void>} | null>(null);
   const gpxInputRef = useRef<HTMLInputElement | null>(null);
+  const routeGpxInputRef = useRef<HTMLInputElement | null>(null);
+  const csvBioInputRef = useRef<HTMLInputElement | null>(null);
   const lowSpeedSinceRef = useRef<number | null>(null);
   const lastAnnouncedMileRef = useRef<number>(0);
+  const lastClimbAlertDistRef = useRef<number>(-1);
+  const bleSessionRef = useRef<BleHeartRateSession | null>(null);
+  const liveHeartRateRef = useRef<number | null>(null);
 
   const {
     computeCyclingRoute,
@@ -153,22 +236,47 @@ export function LiveRideTracker({
     error: mapsRouteError,
   } = useGoogleRouteBuilder();
 
-  // Restore any interrupted live ride from IndexedDB
+  // Sync explicit sport launch from Dashboard sport flashcards
+  useEffect(() => {
+    if (initialActivity) {
+      setActivityType(initialActivity);
+      setNewRouteActivity(initialActivity);
+      setMode('track');
+    }
+  }, [initialActivity]);
+
+  // Keep selected activity aligned when switching route while idle with no points
+  useEffect(() => {
+    if (
+      !initialActivity &&
+      trackingState === 'idle' &&
+      gpsPoints.length === 0 &&
+      activeRoute?.activityType
+    ) {
+      setActivityType(activeRoute.activityType);
+    }
+  }, [initialActivity, activeRoute?.id, activeRoute?.activityType, trackingState, gpsPoints.length]);
+
+  // Restore any interrupted live track from IndexedDB
   useEffect(() => {
     void idbCache.getDraftTrack().then((draft) => {
-      if (draft && draft.points.length > 0) {
-        setGpsPoints(draft.points);
-        setSelectedRouteId(draft.routeId);
-        const last = draft.points[draft.points.length - 1];
-        if (last.elevationM != null) {
-          setCurrentElevFt(Math.round(metersToFeet(last.elevationM)));
+      if (draft && (draft.points.length > 0 || (draft.biometricSamples?.length ?? 0) > 0)) {
+        if (draft.points.length > 0) {
+          setGpsPoints(draft.points);
+          const last = draft.points[draft.points.length - 1];
+          if (last.elevationM != null) {
+            setCurrentElevFt(Math.round(metersToFeet(last.elevationM)));
+          }
         }
+        setSelectedRouteId(draft.routeId);
+        if (draft.activityType) setActivityType(draft.activityType);
+        if (draft.biometricSamples?.length) setBiometricSamples(draft.biometricSamples);
         setElevSourceNote('Restored draft track from IndexedDB');
       }
     });
   }, []);
 
-  // Elapsed ride timer (respects Auto-Pause at stops)
+  // Elapsed timer (respects Auto-Pause at stops)
   useEffect(() => {
     if (trackingState !== 'active' || autoPaused) return;
     const id = window.setInterval(() => {
@@ -177,17 +285,19 @@ export function LiveRideTracker({
     return () => window.clearInterval(id);
   }, [trackingState, autoPaused]);
 
-  // Persist draft points to IndexedDB whenever updated
+  // Persist draft points & wearable biometric samples to IndexedDB whenever updated
   useEffect(() => {
-    if (gpsPoints.length === 0 || !activeRoute) return;
+    if ((gpsPoints.length === 0 && biometricSamples.length === 0) || !activeRoute) return;
     void idbCache.saveDraftTrack({
       id: 'active',
       routeId: activeRoute.id,
       routeName: activeRoute.name,
-      startedAt: gpsPoints[0].timestamp ?? Date.now(),
+      activityType,
+      startedAt: gpsPoints[0]?.timestamp ?? Date.now(),
       points: gpsPoints,
+      biometricSamples,
     });
-  }, [gpsPoints, activeRoute]);
+  }, [gpsPoints, biometricSamples, activeRoute, activityType]);
 
   const releaseWakeLock = async () => {
     if (wakeLockRef.current) {
@@ -274,8 +384,46 @@ export function LiveRideTracker({
     return () => {
       stopAllWatchers();
       void releaseWakeLock();
+      bleSessionRef.current?.disconnect();
+      bleSessionRef.current = null;
     };
   }, []);
+
+  const handleToggleBleHr = async () => {
+    setBleError(null);
+    if (bleSessionRef.current) {
+      bleSessionRef.current.disconnect();
+      bleSessionRef.current = null;
+      setBleDeviceName(null);
+      setLiveHeartRateBpm(null);
+      liveHeartRateRef.current = null;
+      return;
+    }
+
+    setBleConnecting(true);
+    try {
+      const session = await connectBleHeartRateMonitor(
+        (bpm) => {
+          liveHeartRateRef.current = bpm;
+          setLiveHeartRateBpm(bpm);
+        },
+        () => {
+          bleSessionRef.current = null;
+          setBleDeviceName(null);
+          setLiveHeartRateBpm(null);
+          liveHeartRateRef.current = null;
+        }
+      );
+      bleSessionRef.current = session;
+      setBleDeviceName(session.deviceName);
+    } catch (err) {
+      setBleError(
+        err instanceof Error ? err.message : 'Unable to connect Bluetooth heart rate monitor.'
+      );
+    } finally {
+      setBleConnecting(false);
+    }
+  };
 
   const handleStartGps = async () => {
     setGpsError(null);
@@ -358,6 +506,9 @@ export function LiveRideTracker({
           timestamp: pos.timestamp,
           speedMps: speed ?? undefined,
           accuracyM: accuracy,
+          ...(liveHeartRateRef.current !== null
+            ? {heartRateBpm: liveHeartRateRef.current}
+            : {}),
         };
 
         setGpsPoints((prev) => {
@@ -439,15 +590,115 @@ export function LiveRideTracker({
     setAutoPaused(false);
     lowSpeedSinceRef.current = null;
     lastAnnouncedMileRef.current = 0;
+    lastClimbAlertDistRef.current = -1;
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
     setGpsPoints([]);
+    setBiometricSamples([]);
+    setBioStatusMsg(null);
     setElapsedSec(0);
     setCurrentSpeedMph(0);
     setCurrentElevFt(null);
     simIndexRef.current = 0;
     void idbCache.clearDraftTrack();
+  };
+
+  const handleLogBiometricCheckIn = (e: React.FormEvent) => {
+    e.preventDefault();
+    setBioStatusMsg(null);
+    const hrVal = hrInput.trim() ? Number(hrInput.trim()) : liveHeartRateBpm ?? undefined;
+    const sysVal = sysInput.trim() ? Number(sysInput.trim()) : undefined;
+    const diaVal = diaInput.trim() ? Number(diaInput.trim()) : undefined;
+
+    const cleanHr =
+      hrVal !== undefined && Number.isFinite(hrVal) && hrVal >= 30 && hrVal <= 240
+        ? Math.round(hrVal)
+        : undefined;
+    const cleanSys =
+      sysVal !== undefined && Number.isFinite(sysVal) && sysVal >= 60 && sysVal <= 260
+        ? Math.round(sysVal)
+        : undefined;
+    const cleanDia =
+      diaVal !== undefined && Number.isFinite(diaVal) && diaVal >= 35 && diaVal <= 160
+        ? Math.round(diaVal)
+        : undefined;
+
+    if (cleanHr === undefined && cleanSys === undefined && cleanDia === undefined) {
+      setBioStatusMsg('Enter a valid Heart Rate (30–240 bpm) or Blood Pressure (e.g., 122 / 78 mmHg).');
+      return;
+    }
+
+    const fallbackCoord = activeRoute?.path[0] ?? {lat: 37.8045, lng: -122.4648};
+    const latestPt =
+      gpsPoints.length > 0 ? gpsPoints[gpsPoints.length - 1] : fallbackCoord;
+    const elevFt =
+      currentElevFt ??
+      interpolateElevationFromProfile(
+        latestPt.lat,
+        latestPt.lng,
+        activeRoute?.elevationProfile ?? []
+      ) ??
+      activeRoute?.elevationProfile?.[0]?.elevationFt ??
+      0;
+
+    const nextSample: BiometricSample = {
+      timestamp: new Date().toISOString(),
+      lat: latestPt.lat,
+      lng: latestPt.lng,
+      elevationFt: Math.round(elevFt),
+      distanceMi: Number(liveDistanceMi.toFixed(2)),
+      ...(cleanHr !== undefined ? {heartRateBpm: cleanHr} : {}),
+      ...(cleanSys !== undefined ? {systolicMmHg: cleanSys} : {}),
+      ...(cleanDia !== undefined ? {diastolicMmHg: cleanDia} : {}),
+      source: bleDeviceName ? `BLE (${bleDeviceName})` : 'Wearable / Cuff Check-In',
+      ...(bioNoteInput.trim() ? {note: bioNoteInput.trim().slice(0, 120)} : {}),
+    };
+
+    setBiometricSamples((prev) => [...prev, nextSample]);
+    setHrInput('');
+    setSysInput('');
+    setDiaInput('');
+    setBioNoteInput('');
+    setBioStatusMsg(
+      `Recorded at ${Math.round(elevFt).toLocaleString()} ft (${latestPt.lat.toFixed(4)}, ${latestPt.lng.toFixed(4)}).`
+    );
+  };
+
+  const handleImportBiometricsCsv = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setBioStatusMsg(null);
+    setBleError(null);
+    try {
+      const text = await file.text();
+      const targetPath =
+        gpsPoints.length >= 2
+          ? gpsPoints.map((p) => ({lat: p.lat, lng: p.lng}))
+          : activeRoute?.path ?? [];
+      const targetProfile =
+        gpsPoints.length >= 2
+          ? liveElevationSamples
+          : activeRoute?.elevationProfile ?? [];
+      const parsed = parseHealthCsvText(text, targetPath, targetProfile);
+      setBiometricSamples((prev) => [...prev, ...parsed.samples].slice(0, 250));
+      const parts: string[] = [`Imported ${parsed.importedCount} CSV readings`];
+      if (parsed.avgHeartRateBpm !== undefined) {
+        parts.push(`Avg ${parsed.avgHeartRateBpm} bpm`);
+      }
+      if (parsed.avgSystolicMmHg !== undefined && parsed.avgDiastolicMmHg !== undefined) {
+        parts.push(`BP ${parsed.avgSystolicMmHg}/${parsed.avgDiastolicMmHg} mmHg`);
+      }
+      setBioStatusMsg(parts.join(' · '));
+    } catch (err) {
+      setBleError(
+        err instanceof Error ? err.message : 'Unable to import wearable CSV.'
+      );
+    } finally {
+      if (csvBioInputRef.current) csvBioInputRef.current.value = '';
+    }
   };
 
   const liveDistanceMi = useMemo(
@@ -507,6 +758,7 @@ export function LiveRideTracker({
   const openRouteEditor = () => {
     if (!activeRoute) return;
     setEditRouteName(activeRoute.name);
+    setEditRouteActivity(activeRoute.activityType ?? 'Cycling');
     setEditRouteRegion(activeRoute.region);
     setEditRouteMeetup(activeRoute.meetupSpot);
     setEditRouteDesc(activeRoute.description);
@@ -525,6 +777,7 @@ export function LiveRideTracker({
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
           name: editRouteName.trim(),
+          activityType: editRouteActivity,
           region: editRouteRegion,
           meetupSpot: editRouteMeetup.trim(),
           description: editRouteDesc.trim(),
@@ -598,7 +851,14 @@ export function LiveRideTracker({
       if (lastWithElev?.elevationM != null) {
         setCurrentElevFt(Math.round(metersToFeet(lastWithElev.elevationM)));
       }
-      setElevSourceNote(`Imported GPX: ${parsed.name}`);
+      if (parsed.biometricSamples?.length) {
+        setBiometricSamples(parsed.biometricSamples);
+      }
+      setElevSourceNote(
+        parsed.avgHeartRateBpm
+          ? `Imported GPX: ${parsed.name} · Avg ${parsed.avgHeartRateBpm} bpm`
+          : `Imported GPX: ${parsed.name}`
+      );
       setTripTitle(parsed.name);
     } catch (err) {
       setGpsError(err instanceof Error ? err.message : 'Unable to parse GPX file.');
@@ -612,16 +872,20 @@ export function LiveRideTracker({
     setTripTitle(
       tripTitle.trim() && gpsPoints.length > 0 && elevSourceNote.startsWith('Imported GPX:')
         ? tripTitle
-        : `${activeRoute?.name ?? 'Bay Area Saturday Ride'} — Saturday Ride`
+        : `${activeRoute?.name ?? 'Bay Area Route'} — ${activityType}`
     );
     setTripNotes(
-      `Tracked ${liveDistanceMi || activeRoute?.distanceMi || 25} mi with +${(
+      `${activityType}: Tracked ${liveDistanceMi || activeRoute?.distanceMi || 25} mi with +${(
         liveElevationGainFt || activeRoute?.elevationGainFt || 1800
       ).toLocaleString()} ft elevation gain across ${activeRoute?.region ?? 'Bay Area'}.`
     );
     const leader = riders.find((r) => r.name === tripRiderName);
     setSelectedAttendeeIds(leader ? [leader.id] : []);
     setAttendeeSearch('');
+    setStressReset(5);
+    setJoyScore(5);
+    setMondayReadiness(5);
+    setWellnessNote('');
     setShowFinishDialog(true);
   };
 
@@ -670,8 +934,38 @@ export function LiveRideTracker({
         Math.round(elapsedSec / 60) || activeRoute?.estimatedDurationMin || 155
       );
 
+      const pointHrValues = gpsPoints
+        .map((p) => p.heartRateBpm)
+        .filter((v): v is number => v !== undefined);
+      const checkInHrValues = biometricSamples
+        .map((s) => s.heartRateBpm)
+        .filter((v): v is number => v !== undefined);
+      const allHrValues = [...pointHrValues, ...checkInHrValues];
+      const avgHeartRateBpm =
+        allHrValues.length > 0
+          ? Math.round(allHrValues.reduce((a, b) => a + b, 0) / allHrValues.length)
+          : undefined;
+      const maxHeartRateBpm =
+        allHrValues.length > 0 ? Math.max(...allHrValues) : undefined;
+
+      const sysValues = biometricSamples
+        .map((s) => s.systolicMmHg)
+        .filter((v): v is number => v !== undefined);
+      const diaValues = biometricSamples
+        .map((s) => s.diastolicMmHg)
+        .filter((v): v is number => v !== undefined);
+      const avgSystolicMmHg =
+        sysValues.length > 0
+          ? Math.round(sysValues.reduce((a, b) => a + b, 0) / sysValues.length)
+          : undefined;
+      const avgDiastolicMmHg =
+        diaValues.length > 0
+          ? Math.round(diaValues.reduce((a, b) => a + b, 0) / diaValues.length)
+          : undefined;
+
       const payload = {
         title: tripTitle.trim(),
+        activityType,
         date: new Date().toISOString().slice(0, 10),
         startTime: '07:30 AM',
         region: activeRoute?.region ?? 'Marin',
@@ -684,6 +978,17 @@ export function LiveRideTracker({
         notes: tripNotes.trim(),
         path: finalPath,
         elevationProfile: finalProfile,
+        ...(avgHeartRateBpm !== undefined ? {avgHeartRateBpm} : {}),
+        ...(maxHeartRateBpm !== undefined ? {maxHeartRateBpm} : {}),
+        ...(avgSystolicMmHg !== undefined ? {avgSystolicMmHg} : {}),
+        ...(avgDiastolicMmHg !== undefined ? {avgDiastolicMmHg} : {}),
+        ...(biometricSamples.length > 0 ? {biometricSamples} : {}),
+        wellnessCheckIn: {
+          stressReset,
+          joyScore,
+          mondayReadiness,
+          ...(wellnessNote.trim() ? {note: wellnessNote.trim()} : {}),
+        },
         coverImage: activeRoute?.coverImage,
         status: 'completed' as const,
         recordedBy: tripRiderName,
@@ -759,12 +1064,21 @@ export function LiveRideTracker({
 
   const handleComputeNewRoute = async (e: React.FormEvent) => {
     e.preventDefault();
+    setRouteBuilderError(null);
     if (!originText.trim() || !destText.trim()) return;
+    const travelMode = getGoogleTravelMode(newRouteActivity);
+    if (!travelMode) {
+      setRouteBuilderError(
+        `Google Maps route computation covers Cycling, Hiking/Running, and Driving. For ${newRouteActivity}, import a .gpx file below or record directly with Live GPS.`
+      );
+      return;
+    }
     const intermediates = waypointText.trim() ? [waypointText.trim()] : [];
     const result = await computeCyclingRoute(
       originText.trim(),
       destText.trim(),
-      intermediates
+      intermediates,
+      travelMode
     );
     if (result) {
       setBuiltPreview(result);
@@ -776,6 +1090,7 @@ export function LiveRideTracker({
     setSavingRoute(true);
     const routePayload = {
       name: newRouteName.trim(),
+      activityType: newRouteActivity,
       region: newRouteRegion,
       meetupSpot: originText.trim(),
       distanceMi: builtPreview.distanceMi,
@@ -785,7 +1100,7 @@ export function LiveRideTracker({
         builtPreview.elevationGainFt > 2200
           ? ('Climbing Loop' as const)
           : ('Steady Tempo' as const),
-      description: `Bay Area cycling route from ${originText.trim()} to ${destText.trim()}.`,
+      description: `Bay Area ${newRouteActivity.toLowerCase()} route from ${originText.trim()} to ${destText.trim()}.`,
       waypoints: [
         {
           label: originText.trim(),
@@ -868,6 +1183,112 @@ export function LiveRideTracker({
     }
   };
 
+  const handleImportGpxAsRoute = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setRouteBuilderError(null);
+    setImportingRouteGpx(true);
+
+    try {
+      const parsed = parseGpxText(await file.text());
+      const path = parsed.points.map((p) => ({lat: p.lat, lng: p.lng}));
+      const firstPt = path[0];
+      const lastPt = path[path.length - 1];
+      const routeTitle = newRouteName.trim() || parsed.name;
+      const meetupLabel = originText.trim() || 'Imported GPX Start';
+
+      const routePayload = {
+        name: routeTitle,
+        activityType: newRouteActivity,
+        region: newRouteRegion,
+        meetupSpot: meetupLabel,
+        distanceMi: Math.max(0.2, parsed.distanceMi),
+        elevationGainFt: parsed.elevationGainFt,
+        estimatedDurationMin: parsed.durationMin,
+        difficulty:
+          parsed.elevationGainFt > 2200
+            ? ('Climbing Loop' as const)
+            : ('Steady Tempo' as const),
+        description: `Imported GPX ${newRouteActivity.toLowerCase()} route (${parsed.distanceMi} mi · +${parsed.elevationGainFt.toLocaleString()} ft) in ${newRouteRegion}.`,
+        waypoints: [
+          {label: meetupLabel, lat: firstPt.lat, lng: firstPt.lng},
+          {label: 'Finish', lat: lastPt.lat, lng: lastPt.lng},
+        ],
+        path,
+        elevationProfile: parsed.elevationProfile,
+        createdBy: tripRiderName,
+      };
+
+      const saveGpxRouteOffline = async () => {
+        const tempId = `offline-route-${Date.now()}`;
+        const localRoute: CyclingRoute = {
+          id: tempId,
+          ...routePayload,
+          coverImage: '/src/assets/images/bay_area_hero_ride_1797142446172.jpg',
+          createdAt: new Date().toISOString(),
+        };
+        await idbCache.saveRoute(localRoute);
+        await idbCache.enqueueOutbox({
+          id: `outbox-route-${Date.now()}`,
+          kind: 'create-route',
+          localTempId: tempId,
+          label: localRoute.name,
+          payload: routePayload,
+          createdAt: new Date().toISOString(),
+        });
+        onOutboxChanged?.();
+        onRouteCreated(localRoute);
+        setSelectedRouteId(localRoute.id);
+        setBuiltPreview(null);
+        setNewRouteName('');
+        setMode('track');
+      };
+
+      if (!navigator.onLine) {
+        await saveGpxRouteOffline();
+        return;
+      }
+
+      try {
+        const res = await ownerFetch('/api/routes', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify(routePayload),
+        });
+        if (!res.ok) {
+          const body = (await res.json()) as {error?: string};
+          throw new Error(body.error ?? 'Failed to save imported GPX route.');
+        }
+        const created = (await res.json()) as CyclingRoute;
+        await idbCache.saveRoute(created);
+        onRouteCreated(created);
+        setSelectedRouteId(created.id);
+        setBuiltPreview(null);
+        setNewRouteName('');
+        setMode('track');
+      } catch (innerErr) {
+        if (isLikelyOfflineError(innerErr)) {
+          await saveGpxRouteOffline();
+          return;
+        }
+        throw innerErr;
+      }
+    } catch (err) {
+      if (err instanceof OwnerAuthRequiredError) {
+        onRequireOwnerAuth();
+      } else {
+        setRouteBuilderError(
+          err instanceof Error ? err.message : 'Unable to import GPX as route.'
+        );
+      }
+    } finally {
+      setImportingRouteGpx(false);
+      if (routeGpxInputRef.current) routeGpxInputRef.current.value = '';
+    }
+  };
+
   const displayElevationProfile =
     mode === 'create-route' && builtPreview
       ? builtPreview.elevationProfile
@@ -885,13 +1306,47 @@ export function LiveRideTracker({
       ? Math.min(1, gpsPoints.length / activeRoute.path.length)
       : undefined;
 
-  const currentPos =
-    gpsPoints.length > 0
-      ? {
-          lat: gpsPoints[gpsPoints.length - 1].lat,
-          lng: gpsPoints[gpsPoints.length - 1].lng,
-        }
-      : null;
+  const currentPos = useMemo(
+    () =>
+      gpsPoints.length > 0
+        ? {
+            lat: gpsPoints[gpsPoints.length - 1].lat,
+            lng: gpsPoints[gpsPoints.length - 1].lng,
+          }
+        : null,
+    [gpsPoints]
+  );
+
+  const routeProgress = useMemo(() => {
+    if (!activeRoute || !currentPos) return null;
+    return computeRouteProgressAndGrade(currentPos, activeRoute);
+  }, [activeRoute, currentPos]);
+
+  // Announce steep climbs ahead (>= 5% grade) hands-free via Web SpeechSynthesis
+  useEffect(() => {
+    if (
+      trackingState !== 'active' ||
+      !voiceCuesEnabled ||
+      autoPaused ||
+      !routeProgress?.onRoute ||
+      routeProgress.upcomingGradePct === null
+    ) {
+      return;
+    }
+    if (
+      routeProgress.upcomingGradePct >= 5.0 &&
+      Math.abs(liveDistanceMi - lastClimbAlertDistRef.current) >= 0.6
+    ) {
+      lastClimbAlertDistRef.current = liveDistanceMi;
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        const msg = new SpeechSynthesisUtterance(
+          `Steep climb ahead, ${routeProgress.upcomingGradePct.toFixed(1)} percent grade.`
+        );
+        msg.rate = 1.0;
+        window.speechSynthesis.speak(msg);
+      }
+    }
+  }, [trackingState, voiceCuesEnabled, autoPaused, routeProgress, liveDistanceMi]);
 
   return (
     <div className="space-y-6">
@@ -899,10 +1354,10 @@ export function LiveRideTracker({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">
-            Live Ride &amp; Route Map
+            Live GPS, Elevation &amp; Biometrics
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            iPhone GPS, elevation profile &amp; route sharing
+            Track cycling, hiking, driving, boating, or skiing with elevation and Apple Watch / wearable HR &amp; BP telemetry
           </p>
         </div>
 
@@ -916,7 +1371,7 @@ export function LiveRideTracker({
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            Live Ride
+            Live Tracker
           </button>
           <button
             type="button"
@@ -969,22 +1424,67 @@ export function LiveRideTracker({
 
           {/* Right: iPhone Cockpit & Controls */}
           <div className="lg:col-span-4 space-y-4">
-            {/* Route Selector + Share */}
+            {/* Route Selector + Region Filter + Share */}
             <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-3">
-              <label
-                htmlFor="route-select"
-                className="block text-xs font-semibold text-slate-700"
-              >
-                Saturday Route
-              </label>
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="route-select"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  Saturday Route ({filteredRoutes.length})
+                </label>
+              </div>
+
+              <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+                {(
+                  [
+                    {id: 'all', label: 'All'},
+                    {id: 'Marin', label: 'Marin'},
+                    {id: 'Peninsula', label: 'Peninsula'},
+                    {id: 'East Bay', label: 'East Bay'},
+                    {id: 'San Francisco', label: 'SF'},
+                    {id: 'South Bay', label: 'South Bay'},
+                  ] as const
+                ).map((reg) => {
+                  const disabled = trackingState === 'active';
+                  return (
+                    <button
+                      key={reg.id}
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => {
+                        setRegionFilter(reg.id);
+                        const matching =
+                          reg.id === 'all'
+                            ? routes
+                            : routes.filter((r) => r.region === reg.id);
+                        if (
+                          matching.length > 0 &&
+                          !matching.some((r) => r.id === selectedRouteId)
+                        ) {
+                          setSelectedRouteId(matching[0].id);
+                        }
+                      }}
+                      className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap shrink-0 min-h-[30px] disabled:opacity-50 ${
+                        regionFilter === reg.id
+                          ? 'bg-slate-900 text-white'
+                          : 'bg-slate-100 text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {reg.label}
+                    </button>
+                  );
+                })}
+              </div>
+
               <select
                 id="route-select"
-                value={selectedRouteId}
+                value={activeRoute?.id ?? selectedRouteId}
                 onChange={(e) => setSelectedRouteId(e.target.value)}
                 disabled={trackingState === 'active'}
                 className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
               >
-                {routes.map((r) => (
+                {(filteredRoutes.length > 0 ? filteredRoutes : routes).map((r) => (
                   <option key={r.id} value={r.id}>
                     {r.name} ({r.distanceMi} mi)
                   </option>
@@ -1083,6 +1583,17 @@ export function LiveRideTracker({
                       />
                       <div className="grid grid-cols-2 gap-2">
                         <select
+                          value={editRouteActivity}
+                          onChange={(e) => setEditRouteActivity(e.target.value as ActivityType)}
+                          className="min-h-[36px] rounded-lg border border-slate-300 px-2 text-xs bg-white"
+                        >
+                          {ACTIVITY_TYPES.map((act) => (
+                            <option key={act} value={act}>
+                              {act}
+                            </option>
+                          ))}
+                        </select>
+                        <select
                           value={editRouteRegion}
                           onChange={(e) => setEditRouteRegion(e.target.value as BayAreaRegion)}
                           className="min-h-[36px] rounded-lg border border-slate-300 px-2 text-xs bg-white"
@@ -1093,14 +1604,14 @@ export function LiveRideTracker({
                           <option value="San Francisco">San Francisco</option>
                           <option value="South Bay">South Bay</option>
                         </select>
-                        <input
-                          type="text"
-                          value={editRouteMeetup}
-                          onChange={(e) => setEditRouteMeetup(e.target.value)}
-                          placeholder="Meetup spot"
-                          className="min-h-[36px] rounded-lg border border-slate-300 px-2.5 text-xs"
-                        />
                       </div>
+                      <input
+                        type="text"
+                        value={editRouteMeetup}
+                        onChange={(e) => setEditRouteMeetup(e.target.value)}
+                        placeholder="Meetup / trailhead / boat ramp"
+                        className="w-full min-h-[36px] rounded-lg border border-slate-300 px-2.5 text-xs"
+                      />
                       <textarea
                         rows={2}
                         value={editRouteDesc}
@@ -1128,6 +1639,33 @@ export function LiveRideTracker({
                   )}
                 </div>
               )}
+
+              {/* Activity Sport Picker */}
+              <div className="pt-2 border-t border-slate-200 space-y-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-slate-700 inline-flex items-center gap-1.5">
+                    <Activity className="w-3.5 h-3.5 text-amber-600" />
+                    Activity Type
+                  </span>
+                  <span className="font-mono text-[11px] text-slate-500">{activityType}</span>
+                </div>
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                  {ACTIVITY_TYPES.map((act) => (
+                    <button
+                      key={act}
+                      type="button"
+                      onClick={() => setActivityType(act)}
+                      className={`px-2.5 py-1.5 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap shrink-0 min-h-[32px] ${
+                        activityType === act
+                          ? 'bg-amber-600 text-white'
+                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                      }`}
+                    >
+                      {act}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
 
             {/* Real-time Telemetry Cockpit */}
@@ -1174,12 +1712,70 @@ export function LiveRideTracker({
                   </p>
                 </div>
                 <div>
-                  <p className="text-[11px] text-slate-400">Speed · Time</p>
+                  <p className="text-[11px] text-slate-400">
+                    {liveHeartRateBpm !== null ? 'Heart Rate · Speed' : 'Speed · Time'}
+                  </p>
                   <p className="text-xl font-semibold font-mono tabular-nums">
-                    {currentSpeedMph.toFixed(1)} mph
+                    {liveHeartRateBpm !== null ? (
+                      <>
+                        <span className="text-rose-400">{liveHeartRateBpm} bpm</span>
+                        <span className="text-xs font-normal text-slate-400">
+                          {' '}
+                          · {currentSpeedMph.toFixed(1)} mph
+                        </span>
+                      </>
+                    ) : (
+                      `${currentSpeedMph.toFixed(1)} mph`
+                    )}
                   </p>
                 </div>
               </div>
+
+              {activeRoute && (
+                <div className="pt-2 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs font-mono tabular-nums">
+                  {routeProgress ? (
+                    routeProgress.onRoute ? (
+                      <>
+                        <span className="text-slate-200">
+                          Remaining:{' '}
+                          <strong className="text-white">
+                            {routeProgress.remainingMi.toFixed(1)} mi
+                          </strong>
+                        </span>
+                        {routeProgress.upcomingGradePct !== null && (
+                          <span
+                            className={
+                              routeProgress.upcomingGradePct >= 3
+                                ? 'text-amber-400 font-semibold'
+                                : routeProgress.upcomingGradePct <= -2.5
+                                  ? 'text-emerald-400 font-semibold'
+                                  : 'text-slate-300'
+                            }
+                          >
+                            Ahead:{' '}
+                            {routeProgress.upcomingGradePct > 0 ? '+' : ''}
+                            {routeProgress.upcomingGradePct.toFixed(1)}%{' '}
+                            {routeProgress.upcomingGradePct >= 2
+                              ? 'climb'
+                              : routeProgress.upcomingGradePct <= -2
+                                ? 'descent'
+                                : 'grade'}
+                          </span>
+                        )}
+                      </>
+                    ) : (
+                      <span className="text-slate-400">
+                        Off planned route · Total {activeRoute.distanceMi} mi
+                      </span>
+                    )
+                  ) : (
+                    <span className="text-slate-400">
+                      Route target: {activeRoute.distanceMi} mi · +
+                      {activeRoute.elevationGainFt.toLocaleString()} ft
+                    </span>
+                  )}
+                </div>
+              )}
 
               <div className="pt-2 border-t border-slate-800 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-slate-300 tabular-nums">
@@ -1233,6 +1829,142 @@ export function LiveRideTracker({
                   </button>
                 </div>
               </div>
+            </div>
+
+            {/* Wearable Biometrics: Live BLE HR + GPS/Elevation Blood Pressure Log */}
+            <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-900 inline-flex items-center gap-1.5">
+                  <Heart className="w-3.5 h-3.5 text-rose-600" />
+                  Wearable Biometrics (HR &amp; BP)
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    ref={csvBioInputRef}
+                    type="file"
+                    accept=".csv,.txt,text/csv"
+                    onChange={(e) => void handleImportBiometricsCsv(e)}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => csvBioInputRef.current?.click()}
+                    title="Import Apple Health, Omron BP, or Garmin CSV readings"
+                    className="min-h-[32px] rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1 whitespace-nowrap"
+                  >
+                    <Upload className="w-3 h-3 text-amber-600" />
+                    Import CSV
+                  </button>
+                  {isWebBluetoothSupported() && (
+                    <button
+                      type="button"
+                      disabled={bleConnecting}
+                      onClick={() => void handleToggleBleHr()}
+                      className={`min-h-[32px] rounded-lg px-2.5 py-1 text-[11px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap ${
+                        bleDeviceName
+                          ? 'bg-rose-600 text-white hover:bg-rose-700'
+                          : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      <Bluetooth className="w-3.5 h-3.5" />
+                      {bleConnecting
+                        ? 'Pairing...'
+                        : bleDeviceName
+                          ? `BLE: ${bleDeviceName}`
+                          : 'Pair BLE HR'}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {bleError && (
+                <p className="text-[11px] text-red-700 leading-snug">{bleError}</p>
+              )}
+
+              <form onSubmit={handleLogBiometricCheckIn} className="space-y-2">
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
+                      Heart Rate
+                    </label>
+                    <input
+                      type="number"
+                      min={30}
+                      max={240}
+                      value={hrInput}
+                      onChange={(e) => setHrInput(e.target.value)}
+                      placeholder={liveHeartRateBpm ? String(liveHeartRateBpm) : 'bpm'}
+                      className="w-full min-h-[36px] rounded-lg border border-slate-300 px-2 text-xs font-mono tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
+                      BP Systolic
+                    </label>
+                    <input
+                      type="number"
+                      min={60}
+                      max={260}
+                      value={sysInput}
+                      onChange={(e) => setSysInput(e.target.value)}
+                      placeholder="120"
+                      className="w-full min-h-[36px] rounded-lg border border-slate-300 px-2 text-xs font-mono tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
+                      BP Diastolic
+                    </label>
+                    <input
+                      type="number"
+                      min={35}
+                      max={160}
+                      value={diaInput}
+                      onChange={(e) => setDiaInput(e.target.value)}
+                      placeholder="78"
+                      className="w-full min-h-[36px] rounded-lg border border-slate-300 px-2 text-xs font-mono tabular-nums"
+                    />
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={bioNoteInput}
+                    onChange={(e) => setBioNoteInput(e.target.value)}
+                    placeholder="Summit check-in, Apple Watch, wrist cuff..."
+                    className="flex-1 min-h-[36px] rounded-lg border border-slate-300 px-2.5 text-xs"
+                  />
+                  <button
+                    type="submit"
+                    className="min-h-[36px] rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap shrink-0"
+                  >
+                    Stamp GPS
+                  </button>
+                </div>
+              </form>
+
+              {bioStatusMsg && (
+                <p className="text-[11px] font-mono text-emerald-700">{bioStatusMsg}</p>
+              )}
+
+              {biometricSamples.length > 0 && (
+                <div className="pt-2 border-t border-slate-100 max-h-28 overflow-y-auto divide-y divide-slate-100 text-[11px] font-mono tabular-nums text-slate-700">
+                  {[...biometricSamples].reverse().slice(0, 5).map((s, idx) => (
+                    <div key={`${s.timestamp}-${idx}`} className="py-1 flex items-center justify-between gap-2">
+                      <span>
+                        {s.heartRateBpm ? `${s.heartRateBpm} bpm` : ''}
+                        {s.heartRateBpm && s.systolicMmHg ? ' · ' : ''}
+                        {s.systolicMmHg && s.diastolicMmHg
+                          ? `${s.systolicMmHg}/${s.diastolicMmHg} mmHg`
+                          : ''}
+                      </span>
+                      <span className="text-slate-500">
+                        {s.elevationFt.toLocaleString()} ft · {(s.distanceMi ?? 0).toFixed(1)} mi
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             {/* Explicit Location Consent (Google Maps Compliance) */}
@@ -1354,10 +2086,10 @@ export function LiveRideTracker({
           >
             <div>
               <h2 className="text-lg font-semibold text-slate-900">
-                Build Cycling Route
+                Build Multi-Sport Route
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Computes a bike route and elevation profile via Google Maps.
+                Computes Google Maps routes &amp; elevation for Cycling, Hiking, Golf, Running, or Driving, or imports GPX for Boating, Skiing, and any sport.
               </p>
             </div>
 
@@ -1369,32 +2101,53 @@ export function LiveRideTracker({
                 type="text"
                 value={newRouteName}
                 onChange={(e) => setNewRouteName(e.target.value)}
-                placeholder="e.g., Sausalito to Hawk Hill Coffee Loop"
+                placeholder="e.g., Dipsea Summit Trail or Coastal Drive"
                 className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
                 required
               />
             </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Bay Area Region
-              </label>
-              <select
-                value={newRouteRegion}
-                onChange={(e) => setNewRouteRegion(e.target.value as BayAreaRegion)}
-                className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 text-sm bg-white"
-              >
-                <option value="Marin">Marin</option>
-                <option value="Peninsula">Peninsula</option>
-                <option value="East Bay">East Bay</option>
-                <option value="San Francisco">San Francisco</option>
-                <option value="South Bay">South Bay</option>
-              </select>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Activity Sport
+                </label>
+                <select
+                  value={newRouteActivity}
+                  onChange={(e) => {
+                    setNewRouteActivity(e.target.value as ActivityType);
+                    setRouteBuilderError(null);
+                  }}
+                  className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 text-sm bg-white"
+                >
+                  {ACTIVITY_TYPES.map((act) => (
+                    <option key={act} value={act}>
+                      {act}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Bay Area Region
+                </label>
+                <select
+                  value={newRouteRegion}
+                  onChange={(e) => setNewRouteRegion(e.target.value as BayAreaRegion)}
+                  className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 text-sm bg-white"
+                >
+                  <option value="Marin">Marin</option>
+                  <option value="Peninsula">Peninsula</option>
+                  <option value="East Bay">East Bay</option>
+                  <option value="San Francisco">San Francisco</option>
+                  <option value="South Bay">South Bay</option>
+                </select>
+              </div>
             </div>
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Meetup Start Location
+                Start / Trailhead / Launch Spot
               </label>
               <input
                 type="text"
@@ -1408,7 +2161,7 @@ export function LiveRideTracker({
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Scenic / Climb Waypoint (Optional)
+                Scenic / Summit Waypoint (Optional)
               </label>
               <input
                 type="text"
@@ -1421,7 +2174,7 @@ export function LiveRideTracker({
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Finish / Coffee Stop
+                Destination / Finish
               </label>
               <input
                 type="text"
@@ -1439,16 +2192,46 @@ export function LiveRideTracker({
               </div>
             )}
 
+            {routeBuilderError && (
+              <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800">
+                {routeBuilderError}
+              </div>
+            )}
+
             <button
               type="submit"
-              disabled={!isMapsReady || isComputingRoute}
+              disabled={!isMapsReady || isComputingRoute || !getGoogleTravelMode(newRouteActivity)}
               className="w-full min-h-[44px] rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50 transition-colors inline-flex items-center justify-center gap-2"
             >
               <RouteIcon className="w-4 h-4" />
               {isComputingRoute
                 ? 'Computing Route & Elevation...'
-                : 'Calculate Google Maps Route'}
+                : getGoogleTravelMode(newRouteActivity)
+                  ? `Calculate Google Maps ${newRouteActivity} Route`
+                  : `Use GPX Import or Live GPS for ${newRouteActivity}`}
             </button>
+
+            <div className="pt-3 border-t border-slate-200 space-y-2">
+              <p className="text-[11px] font-medium text-slate-500">
+                Or import a .gpx route from Strava, RideWithGPS, or Garmin ($0 Google Maps API cost):
+              </p>
+              <input
+                ref={routeGpxInputRef}
+                type="file"
+                accept=".gpx,application/gpx+xml"
+                onChange={(e) => void handleImportGpxAsRoute(e)}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={importingRouteGpx}
+                onClick={() => routeGpxInputRef.current?.click()}
+                className="w-full min-h-[42px] rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 transition-colors inline-flex items-center justify-center gap-2"
+              >
+                <Upload className="w-4 h-4 text-amber-600" />
+                {importingRouteGpx ? 'Importing GPX Route...' : 'Import GPX as Saturday Route'}
+              </button>
+            </div>
 
             {builtPreview && (
               <div className="pt-4 border-t border-slate-200 space-y-3">
@@ -1526,22 +2309,40 @@ export function LiveRideTracker({
         >
           <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl space-y-4">
             <h3 className="text-lg font-bold text-slate-900">
-              Save Saturday Trip JSON
+              Save Multi-Sport Trip JSON
             </h3>
             <p className="text-xs text-slate-500">
-              Saves one structured JSON file for this trip, updates checked-in riders on the 100-rider leaderboard, and opens the Recap Video studio.
+              Saves GPS track, elevation samples, and {biometricSamples.length > 0 ? `${biometricSamples.length} HR/BP check-ins` : 'wearable telemetry'} into structured JSON.
             </p>
 
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Event Title
-              </label>
-              <input
-                type="text"
-                value={tripTitle}
-                onChange={(e) => setTripTitle(e.target.value)}
-                className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 text-sm"
-              />
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Trip / Event Title
+                </label>
+                <input
+                  type="text"
+                  value={tripTitle}
+                  onChange={(e) => setTripTitle(e.target.value)}
+                  className="w-full min-h-[42px] rounded-lg border border-slate-300 px-3 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Sport
+                </label>
+                <select
+                  value={activityType}
+                  onChange={(e) => setActivityType(e.target.value as ActivityType)}
+                  className="w-full min-h-[42px] rounded-lg border border-slate-300 px-2.5 text-sm bg-white"
+                >
+                  {ACTIVITY_TYPES.map((act) => (
+                    <option key={act} value={act}>
+                      {act}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
 
             <div className="grid grid-cols-2 gap-3">
@@ -1644,13 +2445,78 @@ export function LiveRideTracker({
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Saturday Ride Notes
+                Weekend Session Notes
               </label>
               <textarea
                 rows={2}
                 value={tripNotes}
                 onChange={(e) => setTripNotes(e.target.value)}
                 className="w-full rounded-lg border border-slate-300 p-3 text-sm"
+              />
+            </div>
+
+            {/* Work-Life Recharge Check-In */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-900">
+                  Work-Life Recharge Check-In (1–5)
+                </span>
+                <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+                  Reset {stressReset}/5 · Joy {joyScore}/5 · Ready {mondayReadiness}/5
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                {(
+                  [
+                    {
+                      label: 'Stress Reset',
+                      val: stressReset,
+                      setter: setStressReset,
+                    },
+                    {
+                      label: 'Joy & Social',
+                      val: joyScore,
+                      setter: setJoyScore,
+                    },
+                    {
+                      label: 'Monday Ready',
+                      val: mondayReadiness,
+                      setter: setMondayReadiness,
+                    },
+                  ] as const
+                ).map((item) => (
+                  <div key={item.label} className="space-y-1">
+                    <span className="block text-[11px] font-medium text-slate-600">
+                      {item.label}
+                    </span>
+                    <div className="grid grid-cols-5 gap-1">
+                      {[1, 2, 3, 4, 5].map((score) => (
+                        <button
+                          key={score}
+                          type="button"
+                          onClick={() => item.setter(score)}
+                          className={`min-h-[30px] rounded-md text-xs font-mono font-semibold tabular-nums transition-colors ${
+                            item.val === score
+                              ? 'bg-amber-600 text-white'
+                              : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+                          }`}
+                        >
+                          {score}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <input
+                type="text"
+                maxLength={240}
+                value={wellnessNote}
+                onChange={(e) => setWellnessNote(e.target.value)}
+                placeholder="Quick recharge note (e.g., Head cleared, ready for Monday)"
+                className="w-full min-h-[36px] rounded-lg border border-slate-300 bg-white px-3 text-xs"
               />
             </div>
 

@@ -1,4 +1,17 @@
-import {Check, Copy, ExternalLink, GitFork, X} from 'lucide-react';
+import {
+  ArrowDown,
+  Check,
+  Compass,
+  Copy,
+  Database,
+  ExternalLink,
+  GitFork,
+  HeartPulse,
+  ShieldCheck,
+  Smartphone,
+  Video,
+  X,
+} from 'lucide-react';
 import {useState} from 'react';
 import type {OwnerProfile} from '../types/cycling';
 
@@ -8,20 +21,21 @@ interface ArchitectureModalProps {
   onOpenTeamSettings: () => void;
 }
 
-const WEEKLY_ROUTE_PROMPT = `Add a new Saturday Bay Area cycling route to my Bay Peloton app:
+const WEEKLY_ROUTE_PROMPT = `Add a new multi-sport Bay Area route to my Weekend Pulse app:
+- Sport / Activity: [Cycling / Hiking / Golf / Driving / Boating / Skiing / Running / Other Sport]
 - Route Name: [e.g., Woodside Bakery to Skyline & Kings Mountain Loop]
 - Region: [Marin / Peninsula / East Bay / San Francisco / South Bay]
 - Meetup Spot: [e.g., Robert's Market, Woodside, CA]
-- Route Stops: [Start location -> Climb / Scenic waypoint -> Coffee finish]
-- Target Ride: [~25-30 miles, 2.5-3 hours]
+- Route Stops: [Start location -> Climb / Scenic waypoint -> Finish]
+- Target Trip: [~25-30 miles or trail distance]
 
-Compute real cycling geometry and elevation samples using Google Maps Routes & Elevation (never guess coordinates), save the route in server/seedData.ts and data/routes/, and make it available in the Dashboard and Live Ride selector.`;
+Compute real path geometry and elevation samples using Google Maps Routes (BICYCLING / WALKING / DRIVING) & Elevation (never guess coordinates), save the route in server/seedData.ts and data/routes/, and make it available in the Dashboard flashcards and Live Track selector.`;
 
-const CLONE_ROUTE_PROMPT = `Clone a cycling route from my teammate's Bay Peloton website onto my personal site:
+const CLONE_ROUTE_PROMPT = `Clone a route from my teammate's Weekend Pulse website onto my personal site:
 - Teammate Website URL (or shared ?route= link): [PASTE TEAMMATE URL HERE]
 - Route Name to Clone: [ROUTE NAME]
 
-Fetch their public /api/routes JSON, copy that route's path, waypoints, distance, and elevation profile into my data/routes/ folder (and server/seedData.ts), and keep all my existing rides, owner passcode, and teammate links intact.`;
+Fetch their public /api/routes JSON, copy that route's sport activityType, path, waypoints, distance, and elevation profile into my data/routes/ folder (and server/seedData.ts), and keep all my existing trips, biometrics, owner passcode, and teammate links intact.`;
 
 export function ArchitectureModal({
   ownerProfile,
@@ -59,9 +73,9 @@ export function ArchitectureModal({
             >
               Architecture &amp; Fork Guide
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Zero-database rider node design · GitHub to Google AI Studio workflow · $0/event API budget
-            </p>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Weekend social sports + health balance node · GitHub to AI Studio · $0/weekend budget
+              </p>
           </div>
           <button
             type="button"
@@ -80,7 +94,7 @@ export function ArchitectureModal({
               01. GitHub Repository &amp; First-Time Fork
             </h3>
             <p className="text-xs sm:text-sm text-slate-600">
-              Every rider runs their own website and iPhone Home Screen app, linked together in Team Hub. You only import from GitHub into Google AI Studio once.
+              Every crew member runs their own weekend social sports website and iPhone Home Screen app, linked together in Team Hub to stay healthy, joyful, and ready for the week ahead.
             </p>
 
             <div className="flex flex-wrap items-center gap-3 pt-1">
@@ -138,25 +152,133 @@ export function ArchitectureModal({
 
           <hr className="border-slate-200" />
 
-          {/* 02. System Architecture Diagram */}
-          <section className="space-y-3">
-            <h3 className="text-base font-bold text-slate-900">
-              02. System Architecture (Owner-Locked JSON + Offline PWA)
-            </h3>
+          {/* 02. System Architecture Visual Flow */}
+          <section className="space-y-4">
+            <div>
+              <h3 className="text-base font-bold text-slate-900">
+                02. How Weekend Pulse Works (On-Device + Personal JSON Node)
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                All GPS, maps, wearable sensors, and video rendering run on your phone—keeping your personal server lightweight and free.
+              </p>
+            </div>
 
-            <div className="rounded-xl border border-slate-200 bg-slate-950 text-slate-200 p-4 sm:p-5 font-mono text-[11px] sm:text-xs overflow-x-auto leading-relaxed">
-              <pre className="whitespace-pre">{`iPhone Home Screen PWA / Browser (React + Workbox + IndexedDB)
-  ├── Offline Trail Map + GPS (navigator.geolocation) + Outbox Sync
-  ├── 1280x720 Canvas Video Renderer ──▶ Personal YouTube Account (OAuth)
-  └── Online Maps & Routes (Owner Mode) ──▶ Google Maps JS / Routes / Elevation
-           │
-           ▼  (Reads: Public | Writes: Owner Passcode scrypt + HMAC Bearer)
-Express Server (Node.js :3000)
-  ├── ./data/routes/*.json        (Saved routes + 96-sample elevation profiles)
-  ├── ./data/events/*.json        (One structured JSON file per Saturday ride)
-  ├── ./data/riders.json          (100-rider Bay Area leaderboard)
-  ├── ./data/teammates.json       (Linked teammate website URLs)
-  └── GET /api/team/feed          (Public read-only JSON synced across teammates)`}</pre>
+            <div className="space-y-3">
+              {/* Layer 1: Browser / iPhone PWA */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 overflow-hidden">
+                <div className="px-4 py-3 border-b border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Smartphone className="w-4 h-4 text-amber-600 shrink-0" />
+                    <span className="text-xs sm:text-sm font-bold text-slate-900">
+                      1. Your Phone or Browser (iPhone PWA + Offline IndexedDB)
+                    </span>
+                  </div>
+                  <span className="text-[11px] font-medium text-slate-500">
+                    React · Workbox · Local Cache
+                  </span>
+                </div>
+
+                <div className="divide-y divide-slate-200 text-xs">
+                  <div className="px-4 py-3 grid grid-cols-1 sm:grid-cols-12 gap-1 sm:gap-4 items-baseline">
+                    <div className="sm:col-span-4 font-semibold text-slate-900 flex items-center gap-1.5">
+                      <Compass className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                      <span>8 Weekend Sport Modes</span>
+                    </div>
+                    <p className="sm:col-span-8 text-slate-600">
+                      Cycling, Hiking, Golf, Driving, Boating, Skiing, Running, and Other Sport with tailored Google Maps routing (<span className="font-mono">BICYCLING</span> / <span className="font-mono">WALKING</span> / <span className="font-mono">DRIVING</span>) and Elevation profiles.
+                    </p>
+                  </div>
+
+                  <div className="px-4 py-3 grid grid-cols-1 sm:grid-cols-12 gap-1 sm:gap-4 items-baseline">
+                    <div className="sm:col-span-4 font-semibold text-slate-900 flex items-center gap-1.5">
+                      <HeartPulse className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                      <span>Wearable Heart &amp; BP</span>
+                    </div>
+                    <p className="sm:col-span-8 text-slate-600">
+                      Streams live Bluetooth Heart Rate (<span className="font-mono">0x180D</span>), imports Apple Watch &amp; Garmin GPX <span className="font-mono">&lt;hr&gt;</span> traces, and logs GPS-stamped Blood Pressure check-ins.
+                    </p>
+                  </div>
+
+                  <div className="px-4 py-3 grid grid-cols-1 sm:grid-cols-12 gap-1 sm:gap-4 items-baseline">
+                    <div className="sm:col-span-4 font-semibold text-slate-900 flex items-center gap-1.5">
+                      <Smartphone className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                      <span>Offline GPS &amp; Outbox</span>
+                    </div>
+                    <p className="sm:col-span-8 text-slate-600">
+                      Tracks native phone GPS with an offline trail map and automatically saves drafts in IndexedDB so zero data is lost in dead zones.
+                    </p>
+                  </div>
+
+                  <div className="px-4 py-3 grid grid-cols-1 sm:grid-cols-12 gap-1 sm:gap-4 items-baseline">
+                    <div className="sm:col-span-4 font-semibold text-slate-900 flex items-center gap-1.5">
+                      <Video className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                      <span>Video Recap &amp; YouTube</span>
+                    </div>
+                    <p className="sm:col-span-8 text-slate-600">
+                      Renders <span className="font-mono">1280×720</span> animated flyover + elevation/heart-rate videos directly in the browser and uploads to your personal YouTube channel via OAuth.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Security & Sync Connector */}
+              <div className="flex flex-wrap items-center justify-center gap-2 py-1 text-xs text-slate-600">
+                <ArrowDown className="w-4 h-4 text-amber-600 shrink-0" />
+                <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
+                <span className="font-medium">
+                  Visitors: Read-Only · Owner: Passcode Unlocked (scrypt + HMAC Bearer Token)
+                </span>
+              </div>
+
+              {/* Layer 2: Personal Express + JSON Server */}
+              <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+                <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Database className="w-4 h-4 text-slate-700 shrink-0" />
+                    <span className="text-xs sm:text-sm font-bold text-slate-900">
+                      2. Your Personal Node Server (Express + Local JSON Files)
+                    </span>
+                  </div>
+                  <span className="text-[11px] font-medium text-slate-500">
+                    Zero Paid Database Required
+                  </span>
+                </div>
+
+                <div className="divide-y divide-slate-200 text-xs">
+                  <div className="px-4 py-2.5 grid grid-cols-1 sm:grid-cols-12 gap-1 sm:gap-4 items-baseline">
+                    <span className="sm:col-span-4 font-mono font-semibold text-slate-800">
+                      data/routes/*.json
+                    </span>
+                    <span className="sm:col-span-8 text-slate-600">
+                      Saved multi-sport routes, waypoints, and 96-sample elevation profiles.
+                    </span>
+                  </div>
+                  <div className="px-4 py-2.5 grid grid-cols-1 sm:grid-cols-12 gap-1 sm:gap-4 items-baseline">
+                    <span className="sm:col-span-4 font-mono font-semibold text-slate-800">
+                      data/events/*.json
+                    </span>
+                    <span className="sm:col-span-8 text-slate-600">
+                      Completed weekend sessions with GPS trace, biometric samples, and YouTube links.
+                    </span>
+                  </div>
+                  <div className="px-4 py-2.5 grid grid-cols-1 sm:grid-cols-12 gap-1 sm:gap-4 items-baseline">
+                    <span className="sm:col-span-4 font-mono font-semibold text-slate-800">
+                      data/riders.json
+                    </span>
+                    <span className="sm:col-span-8 text-slate-600">
+                      100-member weekend crew directory and seasonal distance/climbing totals.
+                    </span>
+                  </div>
+                  <div className="px-4 py-2.5 grid grid-cols-1 sm:grid-cols-12 gap-1 sm:gap-4 items-baseline">
+                    <span className="sm:col-span-4 font-mono font-semibold text-slate-800">
+                      GET /api/team/feed
+                    </span>
+                    <span className="sm:col-span-8 text-slate-600">
+                      Public read-only feed synced across friends&apos; Weekend Pulse apps in Team Hub.
+                    </span>
+                  </div>
+                </div>
+              </div>
             </div>
           </section>
 
@@ -166,7 +288,7 @@ Express Server (Node.js :3000)
           <section className="space-y-4">
             <div>
               <h3 className="text-base font-bold text-slate-900">
-                03. Weekly Prompts for Google AI Studio
+                03. Weekend Prompts for Google AI Studio
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
                 After the first GitHub import, just reopen your project in Google AI Studio and paste either prompt below (or use the app&apos;s built-in Build Route tab).
@@ -176,7 +298,7 @@ Express Server (Node.js :3000)
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-slate-800">
-                  Prompt A — Add a New Weekly Saturday Route
+                  Prompt A — Add a New Weekend Sport Route
                 </span>
                 <button
                   type="button"
@@ -282,11 +404,11 @@ Express Server (Node.js :3000)
                   </tr>
                   <tr>
                     <td className="py-2.5 px-3 font-medium text-slate-900">
-                      GPS, IndexedDB &amp; JSON
+                      GPS, Web Bluetooth HR, IndexedDB &amp; JSON
                     </td>
                     <td className="py-2.5 px-3 font-mono tabular-nums">Unlimited</td>
                     <td className="py-2.5 px-3 font-mono tabular-nums">$0</td>
-                    <td className="py-2.5 px-3 text-slate-600">All &lt; 1,000 readers free</td>
+                    <td className="py-2.5 px-3 text-slate-600">All sensors &amp; storage on-device</td>
                   </tr>
                 </tbody>
               </table>

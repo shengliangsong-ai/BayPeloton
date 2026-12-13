@@ -8,14 +8,15 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import {useMemo, useRef, useState} from 'react';
-import type {RideEvent} from '../types/cycling';
+import {useEffect, useMemo, useRef, useState} from 'react';
+import type {ActivityType, RideEvent} from '../types/cycling';
 import {downloadEventGpx, downloadEventJson, formatDuration, parseGpxText} from '../services/geoUtils';
 import {idbCache} from '../services/indexedDb';
 import {OwnerAuthRequiredError, ownerFetch} from '../services/ownerSession';
 
 interface EventsArchiveViewProps {
   events: RideEvent[];
+  initialActivityFilter?: 'all' | ActivityType;
   isOwner?: boolean;
   onOpenEvent: (event: RideEvent) => void;
   onEventImported: (event: RideEvent) => void;
@@ -23,10 +24,22 @@ interface EventsArchiveViewProps {
   onRequireOwnerAuth: () => void;
 }
 
-const REGIONS = ['all', 'Marin', 'Peninsula', 'East Bay', 'San Francisco'] as const;
+const REGIONS = ['all', 'Marin', 'Peninsula', 'East Bay', 'San Francisco', 'South Bay'] as const;
+const ACTIVITY_FILTERS: Array<'all' | ActivityType> = [
+  'all',
+  'Cycling',
+  'Hiking',
+  'Golf',
+  'Driving',
+  'Boating',
+  'Skiing',
+  'Running',
+  'Other Sport',
+];
 
 export function EventsArchiveView({
   events,
+  initialActivityFilter = 'all',
   isOwner = false,
   onOpenEvent,
   onEventImported,
@@ -35,16 +48,26 @@ export function EventsArchiveView({
 }: EventsArchiveViewProps) {
   const [query, setQuery] = useState('');
   const [regionFilter, setRegionFilter] = useState<string>('all');
+  const [activityFilter, setActivityFilter] = useState<'all' | ActivityType>(
+    initialActivityFilter
+  );
   const [videoFilter, setVideoFilter] = useState<'all' | 'with-video' | 'needs-video'>('all');
+  const [importActivity, setImportActivity] = useState<ActivityType>('Cycling');
   const [importStatus, setImportStatus] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  useEffect(() => {
+    setActivityFilter(initialActivityFilter);
+  }, [initialActivityFilter]);
+
   const filteredEvents = useMemo(() => {
     const q = query.trim().toLowerCase();
     return events.filter((ev) => {
+      const evActivity = ev.activityType ?? 'Cycling';
       if (regionFilter !== 'all' && ev.region !== regionFilter) return false;
+      if (activityFilter !== 'all' && evActivity !== activityFilter) return false;
       if (videoFilter === 'with-video' && !ev.youtubeUrl) return false;
       if (videoFilter === 'needs-video' && Boolean(ev.youtubeUrl)) return false;
       if (!q) return true;
@@ -52,12 +75,13 @@ export function EventsArchiveView({
         ev.title.toLowerCase().includes(q) ||
         ev.routeName.toLowerCase().includes(q) ||
         ev.region.toLowerCase().includes(q) ||
+        evActivity.toLowerCase().includes(q) ||
         ev.date.includes(q) ||
         ev.notes.toLowerCase().includes(q) ||
         (ev.recordedBy ?? '').toLowerCase().includes(q)
       );
     });
-  }, [events, query, regionFilter, videoFilter]);
+  }, [events, query, regionFilter, activityFilter, videoFilter]);
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -78,6 +102,7 @@ export function EventsArchiveView({
           headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({
             title: parsed.name,
+            activityType: importActivity,
             date: parsed.date,
             startTime: '07:30 AM',
             region: 'Marin',
@@ -88,22 +113,31 @@ export function EventsArchiveView({
             durationMin: parsed.durationMin,
             avgSpeedMph,
             riderCount: 1,
-            notes: `Imported from GPX ride file (${file.name}).`,
+            notes: `Imported ${importActivity} GPX (${file.name}).`,
             path: parsed.points.map((pt) => ({lat: pt.lat, lng: pt.lng})),
             elevationProfile: parsed.elevationProfile,
+            ...(parsed.avgHeartRateBpm !== undefined
+              ? {avgHeartRateBpm: parsed.avgHeartRateBpm}
+              : {}),
+            ...(parsed.maxHeartRateBpm !== undefined
+              ? {maxHeartRateBpm: parsed.maxHeartRateBpm}
+              : {}),
+            ...(parsed.biometricSamples ? {biometricSamples: parsed.biometricSamples} : {}),
             status: 'completed',
             attendeeIds: [],
           }),
         });
         if (!res.ok) {
           const body = (await res.json()) as {error?: string};
-          throw new Error(body.error ?? 'Failed to save imported GPX ride');
+          throw new Error(body.error ?? 'Failed to save imported GPX trip');
         }
         const imported = (await res.json()) as RideEvent;
         await idbCache.saveEvent(imported);
         onEventImported(imported);
         setImportStatus(
-          `Imported GPX ride: ${imported.title} (${imported.distanceMi} mi, +${imported.elevationGainFt} ft)`
+          `Imported ${imported.activityType ?? 'Cycling'} GPX: ${imported.title} (${imported.distanceMi} mi, +${imported.elevationGainFt} ft${
+            imported.avgHeartRateBpm ? `, ${imported.avgHeartRateBpm} bpm` : ''
+          })`
         );
       } else {
         const parsed = JSON.parse(text) as Partial<RideEvent>;
@@ -126,7 +160,7 @@ export function EventsArchiveView({
         onRequireOwnerAuth();
       } else {
         setImportStatus(
-          err instanceof Error ? err.message : 'Invalid JSON or GPX ride file.'
+          err instanceof Error ? err.message : 'Invalid JSON or GPX trip file.'
         );
       }
     } finally {
@@ -165,15 +199,27 @@ export function EventsArchiveView({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">
-            Past Rides &amp; Videos
+            Trip Archive &amp; Biometrics
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            Search Saturday rides by route, date, or region and watch YouTube recaps.
+            Search cycling, hiking, driving, boating, and skiing logs with elevation, wearable biometrics, and YouTube recaps.
           </p>
         </div>
 
         {isOwner && (
-          <div>
+          <div className="flex items-center gap-2">
+            <select
+              value={importActivity}
+              onChange={(e) => setImportActivity(e.target.value as ActivityType)}
+              aria-label="GPX import sport"
+              className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-700"
+            >
+              {ACTIVITY_FILTERS.filter((f): f is ActivityType => f !== 'all').map((act) => (
+                <option key={act} value={act}>
+                  {act} GPX
+                </option>
+              ))}
+            </select>
             <input
               ref={fileInputRef}
               type="file"
@@ -208,7 +254,7 @@ export function EventsArchiveView({
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search past events by route, date (e.g. 2026-11), Bay Area region, or notes..."
+              placeholder="Search trips by route, sport, date (e.g. 2026-11), Bay Area region, or notes..."
               className="w-full min-h-[42px] rounded-lg border border-slate-300 pl-9 pr-3 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
             />
           </div>
@@ -216,7 +262,7 @@ export function EventsArchiveView({
           <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg shrink-0 overflow-x-auto">
             {(
               [
-                {id: 'all', label: 'All Rides'},
+                {id: 'all', label: 'All Trips'},
                 {id: 'with-video', label: 'Has YouTube'},
                 {id: 'needs-video', label: 'Needs Video'},
               ] as const
@@ -235,6 +281,23 @@ export function EventsArchiveView({
               </button>
             ))}
           </div>
+        </div>
+
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+          {ACTIVITY_FILTERS.map((act) => (
+            <button
+              key={act}
+              type="button"
+              onClick={() => setActivityFilter(act)}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 min-h-[34px] ${
+                activityFilter === act
+                  ? 'bg-amber-600 text-white'
+                  : 'bg-slate-100 text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {act === 'all' ? 'All Sports' : act}
+            </button>
+          ))}
         </div>
 
         <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
@@ -259,10 +322,10 @@ export function EventsArchiveView({
       {filteredEvents.length === 0 ? (
         <div className="rounded-xl border border-slate-200 bg-white p-10 text-center">
           <p className="text-sm font-medium text-slate-900">
-            No Saturday rides match &ldquo;{query}&rdquo;
+            No logged trips match your current filters
           </p>
           <p className="mt-1 text-xs text-slate-500">
-            Try clearing your search query or switching region filters.
+            Try clearing your search query or switching sport or region filters.
           </p>
         </div>
       ) : (
@@ -279,9 +342,13 @@ export function EventsArchiveView({
                     {ev.date}
                   </span>
                   <span aria-hidden="true">·</span>
+                  <span className="font-semibold text-slate-700">
+                    {ev.activityType ?? 'Cycling'}
+                  </span>
+                  <span aria-hidden="true">·</span>
                   <span>{ev.region}</span>
                   <span aria-hidden="true">·</span>
-                  <span>{ev.riderCount} riders</span>
+                  <span>{ev.riderCount} {ev.riderCount === 1 ? 'person' : 'participants'}</span>
                 </div>
 
                 <h2 className="text-base font-semibold text-slate-900">
@@ -298,6 +365,20 @@ export function EventsArchiveView({
                   <span>{formatDuration(ev.durationMin)}</span>
                   <span aria-hidden="true">·</span>
                   <span>{ev.avgSpeedMph} mph</span>
+                  {ev.avgHeartRateBpm !== undefined && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-rose-700">{ev.avgHeartRateBpm} bpm avg</span>
+                    </>
+                  )}
+                  {ev.avgSystolicMmHg !== undefined && ev.avgDiastolicMmHg !== undefined && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-slate-700">
+                        {ev.avgSystolicMmHg}/{ev.avgDiastolicMmHg} mmHg
+                      </span>
+                    </>
+                  )}
                 </div>
               </div>
 
