@@ -24,6 +24,7 @@ import type {
   BayAreaRegion,
   ClubSummary,
   CyclingRoute,
+  NextSaturdayRide,
   OwnerAuthStatus,
   OwnerProfile,
   PaceGroup,
@@ -285,7 +286,7 @@ async function startServer() {
 
   app.patch('/api/owner/profile', requireOwner, (req, res) => {
     const current = readOwnerProfile();
-    const body = req.body as Partial<OwnerProfile>;
+    const body = req.body as Partial<OwnerProfile> & {nextRide?: NextSaturdayRide | null};
     let publicAppUrl = current.publicAppUrl;
     if (typeof body.publicAppUrl === 'string') {
       const trimmed = body.publicAppUrl.trim();
@@ -320,6 +321,28 @@ async function startServer() {
       }
     }
 
+    let nextRide = current.nextRide;
+    if (body.nextRide === null) {
+      nextRide = undefined;
+    } else if (body.nextRide && typeof body.nextRide === 'object') {
+      const nr = body.nextRide;
+      const routeId = String(nr.routeId ?? '').trim();
+      const dateStr = String(nr.date ?? '').trim();
+      if (!isSafeId(routeId) || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+        res.status(400).json({
+          error: 'Next ride requires a valid routeId and YYYY-MM-DD date.',
+        });
+        return;
+      }
+      nextRide = {
+        routeId,
+        date: dateStr,
+        startTime: String(nr.startTime ?? '07:30 AM').trim().slice(0, 20) || '07:30 AM',
+        meetupSpot: String(nr.meetupSpot ?? 'Bay Area Trailhead').trim().slice(0, 120) || 'Bay Area Trailhead',
+        notes: nr.notes ? String(nr.notes).trim().slice(0, 280) : undefined,
+      };
+    }
+
     const updated: OwnerProfile = {
       siteTitle: String(body.siteTitle ?? current.siteTitle).trim().slice(0, 100) || current.siteTitle,
       ownerName: String(body.ownerName ?? current.ownerName).trim().slice(0, 80) || current.ownerName,
@@ -330,6 +353,7 @@ async function startServer() {
       githubRepoUrl,
       groupName: String(body.groupName ?? current.groupName).trim().slice(0, 80) || current.groupName,
       bio: String(body.bio ?? current.bio).trim().slice(0, 280),
+      nextRide,
       updatedAt: new Date().toISOString(),
     };
     writeOwnerProfile(updated);
@@ -404,6 +428,172 @@ async function startServer() {
       `attachment; filename="bay-peloton-backup-${dateStamp}.json"`
     );
     res.json(backup);
+  });
+
+  app.post('/api/backup/restore', requireOwner, (req, res) => {
+    const body = req.body as {
+      schema?: string;
+      ownerProfile?: Partial<OwnerProfile>;
+      routes?: CyclingRoute[];
+      events?: RideEvent[];
+      riders?: RiderMember[];
+      teammates?: TeammateNode[];
+    };
+
+    if (!body || body.schema !== 'bay-peloton-backup-v1') {
+      res.status(400).json({
+        error: 'Invalid backup file. Expected schema "bay-peloton-backup-v1".',
+      });
+      return;
+    }
+
+    let restoredRoutes = 0;
+    if (Array.isArray(body.routes)) {
+      for (const r of body.routes.slice(0, 100)) {
+        if (!r || !isSafeId(String(r.id ?? '')) || !r.name || !Array.isArray(r.path) || r.path.length < 2) {
+          continue;
+        }
+        const target = resolveInside(ROUTES_DIR, `${r.id}.json`);
+        if (!target) continue;
+        const cleanRoute: CyclingRoute = {
+          id: r.id,
+          name: String(r.name).slice(0, 100),
+          region: (r.region ?? 'Marin') as BayAreaRegion,
+          meetupSpot: String(r.meetupSpot ?? 'Bay Area Trailhead').slice(0, 100),
+          distanceMi: Number(r.distanceMi ?? 25),
+          elevationGainFt: Math.round(Number(r.elevationGainFt ?? 1500)),
+          estimatedDurationMin: Math.round(Number(r.estimatedDurationMin ?? 150)),
+          difficulty: r.difficulty ?? 'Steady Tempo',
+          description: String(r.description ?? '').slice(0, 400),
+          coverImage: r.coverImage ?? '/src/assets/images/bay_area_hero_ride_1797142446172.jpg',
+          waypoints: Array.isArray(r.waypoints) ? r.waypoints.slice(0, 12) : [],
+          path: r.path.slice(0, 2000),
+          elevationProfile: Array.isArray(r.elevationProfile) ? r.elevationProfile.slice(0, 512) : [],
+          createdAt: String(r.createdAt ?? new Date().toISOString()),
+          createdBy: String(r.createdBy ?? 'Club Member').slice(0, 60),
+        };
+        fs.writeFileSync(target, JSON.stringify(cleanRoute, null, 2), 'utf8');
+        restoredRoutes += 1;
+      }
+    }
+
+    let restoredEvents = 0;
+    if (Array.isArray(body.events)) {
+      for (const ev of body.events.slice(0, 300)) {
+        if (!ev || !isSafeId(String(ev.id ?? '')) || !ev.title || !ev.date) {
+          continue;
+        }
+        const target = resolveInside(EVENTS_DIR, `${ev.id}.json`);
+        if (!target) continue;
+        const youtubeUrl =
+          ev.youtubeUrl && isValidYouTubeUrl(ev.youtubeUrl) ? ev.youtubeUrl : undefined;
+        const cleanEvent: RideEvent = {
+          id: ev.id,
+          title: String(ev.title).slice(0, 120),
+          date: String(ev.date).slice(0, 10),
+          startTime: String(ev.startTime ?? '07:30 AM').slice(0, 20),
+          region: (ev.region ?? 'Marin') as BayAreaRegion,
+          routeId: String(ev.routeId ?? 'restored-route').slice(0, 80),
+          routeName: String(ev.routeName ?? ev.title).slice(0, 100),
+          distanceMi: Number(ev.distanceMi ?? 25),
+          elevationGainFt: Math.round(Number(ev.elevationGainFt ?? 1500)),
+          durationMin: Math.round(Number(ev.durationMin ?? 150)),
+          avgSpeedMph: Number(ev.avgSpeedMph ?? 15),
+          riderCount: Math.max(1, Math.round(Number(ev.riderCount ?? 1))),
+          attendeeIds: Array.isArray(ev.attendeeIds) ? ev.attendeeIds.slice(0, 150) : [],
+          topClimbers: Array.isArray(ev.topClimbers) ? ev.topClimbers.slice(0, 10) : [],
+          notes: String(ev.notes ?? '').slice(0, 500),
+          youtubeUrl,
+          youtubeVideoId: youtubeUrl ? extractYouTubeId(youtubeUrl) : undefined,
+          youtubeTitle: ev.youtubeTitle ? String(ev.youtubeTitle).slice(0, 120) : undefined,
+          path: Array.isArray(ev.path) ? ev.path.slice(0, 3000) : [],
+          elevationProfile: Array.isArray(ev.elevationProfile) ? ev.elevationProfile.slice(0, 512) : [],
+          coverImage: ev.coverImage ?? '/src/assets/images/bay_area_hero_ride_1797142446172.jpg',
+          status: ev.status === 'upcoming' ? 'upcoming' : 'completed',
+          recordedBy: ev.recordedBy ? String(ev.recordedBy).slice(0, 60) : undefined,
+        };
+        fs.writeFileSync(target, JSON.stringify(cleanEvent, null, 2), 'utf8');
+        restoredEvents += 1;
+      }
+    }
+
+    let restoredRiders = 0;
+    if (Array.isArray(body.riders) && body.riders.length > 0) {
+      const cleanRiders: RiderMember[] = [];
+      for (const r of body.riders.slice(0, 300)) {
+        if (!r || !isSafeId(String(r.id ?? '')) || !r.name) continue;
+        cleanRiders.push({
+          id: r.id,
+          name: String(r.name).slice(0, 80),
+          initials: String(r.initials ?? 'BP').slice(0, 4),
+          city: String(r.city ?? 'San Francisco').slice(0, 60),
+          paceGroup: (r.paceGroup ?? 'B-Tempo (15-17 mph)') as PaceGroup,
+          bike: String(r.bike ?? 'Road Bike').slice(0, 80),
+          totalDistanceMi: Number(r.totalDistanceMi ?? 0),
+          totalElevationFt: Math.round(Number(r.totalElevationFt ?? 0)),
+          ridesAttended: Math.round(Number(r.ridesAttended ?? 0)),
+          bestAvgMph: Number(r.bestAvgMph ?? 0),
+          saturdayStreak: Math.round(Number(r.saturdayStreak ?? 0)),
+          joinedYear: Math.round(Number(r.joinedYear ?? new Date().getFullYear())),
+        });
+      }
+      if (cleanRiders.length > 0) {
+        writeRiders(cleanRiders);
+        restoredRiders = cleanRiders.length;
+      }
+    }
+
+    let restoredTeammates = 0;
+    if (Array.isArray(body.teammates)) {
+      const cleanMates: TeammateNode[] = [];
+      for (const t of body.teammates.slice(0, 100)) {
+        const normalizedUrl = t?.appUrl ? normalizePublicWebUrl(String(t.appUrl)) : null;
+        if (!t || !isSafeId(String(t.id ?? '')) || !t.riderName || !normalizedUrl) continue;
+        cleanMates.push({
+          ...t,
+          appUrl: normalizedUrl,
+          riderName: String(t.riderName).slice(0, 80),
+          siteTitle: String(t.siteTitle ?? `${t.riderName}'s Peloton`).slice(0, 100),
+          city: String(t.city ?? 'Bay Area').slice(0, 60),
+          bike: String(t.bike ?? 'Road Bike').slice(0, 80),
+        });
+      }
+      writeTeammates(cleanMates);
+      restoredTeammates = cleanMates.length;
+    }
+
+    if (body.ownerProfile && typeof body.ownerProfile === 'object') {
+      const cur = readOwnerProfile();
+      const op = body.ownerProfile;
+      const validPub = op.publicAppUrl ? normalizePublicWebUrl(String(op.publicAppUrl)) : '';
+      const validGit = op.githubRepoUrl ? normalizePublicWebUrl(String(op.githubRepoUrl)) : '';
+      writeOwnerProfile({
+        ...cur,
+        siteTitle: String(op.siteTitle ?? cur.siteTitle).slice(0, 100),
+        ownerName: String(op.ownerName ?? cur.ownerName).slice(0, 80),
+        city: String(op.city ?? cur.city).slice(0, 60),
+        paceGroup: (op.paceGroup ?? cur.paceGroup) as PaceGroup,
+        bike: String(op.bike ?? cur.bike).slice(0, 80),
+        publicAppUrl: validPub || cur.publicAppUrl,
+        githubRepoUrl: validGit || cur.githubRepoUrl,
+        groupName: String(op.groupName ?? cur.groupName).slice(0, 80),
+        bio: String(op.bio ?? cur.bio).slice(0, 280),
+        nextRide:
+          op.nextRide &&
+          isSafeId(String(op.nextRide.routeId ?? '')) &&
+          /^\d{4}-\d{2}-\d{2}$/.test(String(op.nextRide.date ?? ''))
+            ? op.nextRide
+            : cur.nextRide,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+
+    res.json({
+      restoredRoutes,
+      restoredEvents,
+      restoredRiders,
+      restoredTeammates,
+    });
   });
 
   // Teammate website links directory
@@ -935,6 +1125,51 @@ async function startServer() {
     res.status(201).json(route);
   });
 
+  app.patch('/api/routes/:id', requireOwner, (req, res) => {
+    const id = req.params.id;
+    if (!isSafeId(id)) {
+      res.status(400).json({error: 'Invalid route ID'});
+      return;
+    }
+    const target = resolveInside(ROUTES_DIR, `${id}.json`);
+    if (!target || !fs.existsSync(target)) {
+      res.status(404).json({error: 'Route not found'});
+      return;
+    }
+    const existing = JSON.parse(fs.readFileSync(target, 'utf8')) as CyclingRoute;
+    const body = req.body as Partial<CyclingRoute>;
+    const nextName = String(body.name ?? existing.name).trim().slice(0, 100);
+    if (!nextName) {
+      res.status(400).json({error: 'Route name cannot be empty.'});
+      return;
+    }
+    const updated: CyclingRoute = {
+      ...existing,
+      name: nextName,
+      region: (body.region ?? existing.region) as BayAreaRegion,
+      meetupSpot: String(body.meetupSpot ?? existing.meetupSpot).trim().slice(0, 100) || existing.meetupSpot,
+      difficulty: body.difficulty ?? existing.difficulty,
+      description: String(body.description ?? existing.description).trim().slice(0, 400),
+    };
+    fs.writeFileSync(target, JSON.stringify(updated, null, 2), 'utf8');
+    res.json(updated);
+  });
+
+  app.delete('/api/routes/:id', requireOwner, (req, res) => {
+    const id = req.params.id;
+    if (!isSafeId(id)) {
+      res.status(400).json({error: 'Invalid route ID'});
+      return;
+    }
+    const target = resolveInside(ROUTES_DIR, `${id}.json`);
+    if (!target || !fs.existsSync(target)) {
+      res.status(404).json({error: 'Route not found'});
+      return;
+    }
+    fs.unlinkSync(target);
+    res.json({deleted: true, id});
+  });
+
   app.get('/api/events', (req, res) => {
     const q = String(req.query.q ?? '')
       .trim()
@@ -1189,6 +1424,57 @@ async function startServer() {
 
     fs.writeFileSync(target, JSON.stringify(updated, null, 2), 'utf8');
     res.json(updated);
+  });
+
+  app.patch('/api/events/:id', requireOwner, (req, res) => {
+    const id = req.params.id;
+    if (!isSafeId(id)) {
+      res.status(400).json({error: 'Invalid event ID'});
+      return;
+    }
+    const target = resolveInside(EVENTS_DIR, `${id}.json`);
+    if (!target || !fs.existsSync(target)) {
+      res.status(404).json({error: 'Event not found'});
+      return;
+    }
+    const existing = JSON.parse(fs.readFileSync(target, 'utf8')) as RideEvent;
+    const body = req.body as Partial<RideEvent>;
+    const nextTitle = String(body.title ?? existing.title).trim().slice(0, 120);
+    if (!nextTitle) {
+      res.status(400).json({error: 'Event title cannot be empty.'});
+      return;
+    }
+    const nextDate =
+      body.date && /^\d{4}-\d{2}-\d{2}$/.test(String(body.date).trim())
+        ? String(body.date).trim()
+        : existing.date;
+    const updated: RideEvent = {
+      ...existing,
+      title: nextTitle,
+      routeName: String(body.routeName ?? existing.routeName).trim().slice(0, 100) || nextTitle,
+      date: nextDate,
+      startTime: String(body.startTime ?? existing.startTime).trim().slice(0, 20) || existing.startTime,
+      region: (body.region ?? existing.region) as BayAreaRegion,
+      riderCount: Math.max(1, Math.round(Number(body.riderCount ?? existing.riderCount))),
+      notes: String(body.notes ?? existing.notes).trim().slice(0, 500),
+    };
+    fs.writeFileSync(target, JSON.stringify(updated, null, 2), 'utf8');
+    res.json(updated);
+  });
+
+  app.delete('/api/events/:id', requireOwner, (req, res) => {
+    const id = req.params.id;
+    if (!isSafeId(id)) {
+      res.status(400).json({error: 'Invalid event ID'});
+      return;
+    }
+    const target = resolveInside(EVENTS_DIR, `${id}.json`);
+    if (!target || !fs.existsSync(target)) {
+      res.status(404).json({error: 'Event not found'});
+      return;
+    }
+    fs.unlinkSync(target);
+    res.json({deleted: true, id});
   });
 
   if (process.env.NODE_ENV !== 'production') {

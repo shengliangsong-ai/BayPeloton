@@ -5,12 +5,16 @@ import {
   Flag,
   Lock,
   Pause,
+  Pencil,
   Route as RouteIcon,
   Share2,
   Square,
   Navigation,
   Plus,
+  Trash2,
   Upload,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import {useEffect, useMemo, useRef, useState} from 'react';
 import type {
@@ -43,6 +47,8 @@ interface LiveRideTrackerProps {
   initialRouteId?: string | null;
   isOwner?: boolean;
   onRouteCreated: (route: CyclingRoute) => void;
+  onRouteUpdated?: (route: CyclingRoute) => void;
+  onRouteDeleted?: (routeId: string) => void;
   onEventSaved: (event: RideEvent) => void;
   onShareRoute: (route: CyclingRoute) => void;
   onRequireOwnerAuth: () => void;
@@ -55,6 +61,8 @@ export function LiveRideTracker({
   initialRouteId,
   isOwner = false,
   onRouteCreated,
+  onRouteUpdated,
+  onRouteDeleted,
   onEventSaved,
   onShareRoute,
   onRequireOwnerAuth,
@@ -90,6 +98,18 @@ export function LiveRideTracker({
   const [gpsError, setGpsError] = useState<string | null>(null);
   const [followRider, setFollowRider] = useState(true);
   const [wakeLockActive, setWakeLockActive] = useState(false);
+  const [autoPauseEnabled, setAutoPauseEnabled] = useState(true);
+  const [autoPaused, setAutoPaused] = useState(false);
+  const [voiceCuesEnabled, setVoiceCuesEnabled] = useState(false);
+
+  // Route Edit / Delete state
+  const [editingRoute, setEditingRoute] = useState(false);
+  const [confirmDeleteRoute, setConfirmDeleteRoute] = useState(false);
+  const [editRouteName, setEditRouteName] = useState('');
+  const [editRouteRegion, setEditRouteRegion] = useState<BayAreaRegion>('Marin');
+  const [editRouteMeetup, setEditRouteMeetup] = useState('');
+  const [editRouteDesc, setEditRouteDesc] = useState('');
+  const [savingRouteEdit, setSavingRouteEdit] = useState(false);
 
   // Finish & Save Trip modal state
   const [showFinishDialog, setShowFinishDialog] = useState(false);
@@ -122,6 +142,8 @@ export function LiveRideTracker({
   const lastElevLookupRef = useRef<number>(0);
   const wakeLockRef = useRef<{release: () => Promise<void>} | null>(null);
   const gpxInputRef = useRef<HTMLInputElement | null>(null);
+  const lowSpeedSinceRef = useRef<number | null>(null);
+  const lastAnnouncedMileRef = useRef<number>(0);
 
   const {
     computeCyclingRoute,
@@ -146,14 +168,14 @@ export function LiveRideTracker({
     });
   }, []);
 
-  // Elapsed ride timer
+  // Elapsed ride timer (respects Auto-Pause at stops)
   useEffect(() => {
-    if (trackingState !== 'active') return;
+    if (trackingState !== 'active' || autoPaused) return;
     const id = window.setInterval(() => {
       setElapsedSec((prev) => prev + 1);
     }, 1000);
     return () => window.clearInterval(id);
-  }, [trackingState]);
+  }, [trackingState, autoPaused]);
 
   // Persist draft points to IndexedDB whenever updated
   useEffect(() => {
@@ -316,6 +338,19 @@ export function LiveRideTracker({
           speed != null && speed >= 0 ? Number((speed * 2.23694).toFixed(1)) : 0;
         setCurrentSpeedMph(speedMph);
 
+        if (autoPauseEnabled && speed != null) {
+          if (speedMph < 1.5) {
+            if (lowSpeedSinceRef.current === null) {
+              lowSpeedSinceRef.current = Date.now();
+            } else if (Date.now() - lowSpeedSinceRef.current >= 8000) {
+              setAutoPaused(true);
+            }
+          } else if (speedMph >= 2.5) {
+            lowSpeedSinceRef.current = null;
+            setAutoPaused(false);
+          }
+        }
+
         const nextPt: LatLngPoint = {
           lat: latitude,
           lng: longitude,
@@ -394,11 +429,19 @@ export function LiveRideTracker({
   const handlePause = () => {
     stopAllWatchers();
     setTrackingState('paused');
+    setAutoPaused(false);
+    lowSpeedSinceRef.current = null;
   };
 
   const handleResetTrack = () => {
     stopAllWatchers();
     setTrackingState('idle');
+    setAutoPaused(false);
+    lowSpeedSinceRef.current = null;
+    lastAnnouncedMileRef.current = 0;
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
     setGpsPoints([]);
     setElapsedSec(0);
     setCurrentSpeedMph(0);
@@ -421,6 +464,119 @@ export function LiveRideTracker({
     () => computeElevationGainFt(liveElevationSamples),
     [liveElevationSamples]
   );
+
+  // Announce mile splits hands-free via Web SpeechSynthesis
+  useEffect(() => {
+    if (trackingState !== 'active' || !voiceCuesEnabled || autoPaused) return;
+    const wholeMiles = Math.floor(liveDistanceMi);
+    if (wholeMiles >= 1 && wholeMiles > lastAnnouncedMileRef.current) {
+      lastAnnouncedMileRef.current = wholeMiles;
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        const mins = Math.floor(elapsedSec / 60);
+        const msg = new SpeechSynthesisUtterance(
+          `Mile ${wholeMiles} complete. Climbing gain ${liveElevationGainFt} feet. Elapsed time ${mins} minutes.`
+        );
+        msg.rate = 1.0;
+        window.speechSynthesis.speak(msg);
+      }
+    }
+  }, [
+    trackingState,
+    voiceCuesEnabled,
+    autoPaused,
+    liveDistanceMi,
+    liveElevationGainFt,
+    elapsedSec,
+  ]);
+
+  const toggleVoiceCues = () => {
+    setVoiceCuesEnabled((prev) => {
+      const next = !prev;
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+        if (next) {
+          window.speechSynthesis.speak(
+            new SpeechSynthesisUtterance('Voice splits enabled')
+          );
+        }
+      }
+      return next;
+    });
+  };
+
+  const openRouteEditor = () => {
+    if (!activeRoute) return;
+    setEditRouteName(activeRoute.name);
+    setEditRouteRegion(activeRoute.region);
+    setEditRouteMeetup(activeRoute.meetupSpot);
+    setEditRouteDesc(activeRoute.description);
+    setConfirmDeleteRoute(false);
+    setEditingRoute(true);
+  };
+
+  const handleSaveRouteEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeRoute || !editRouteName.trim()) return;
+    setSavingRouteEdit(true);
+    setGpsError(null);
+    try {
+      const res = await ownerFetch(`/api/routes/${encodeURIComponent(activeRoute.id)}`, {
+        method: 'PATCH',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          name: editRouteName.trim(),
+          region: editRouteRegion,
+          meetupSpot: editRouteMeetup.trim(),
+          description: editRouteDesc.trim(),
+        }),
+      });
+      const data = (await res.json()) as CyclingRoute & {error?: string};
+      if (!res.ok) {
+        throw new Error(data.error ?? 'Failed to update route.');
+      }
+      await idbCache.saveRoute(data);
+      onRouteUpdated?.(data);
+      setEditingRoute(false);
+    } catch (err) {
+      if (err instanceof OwnerAuthRequiredError) {
+        onRequireOwnerAuth();
+      } else {
+        setGpsError(err instanceof Error ? err.message : 'Unable to update route.');
+      }
+    } finally {
+      setSavingRouteEdit(false);
+    }
+  };
+
+  const handleDeleteActiveRoute = async () => {
+    if (!activeRoute) return;
+    setSavingRouteEdit(true);
+    setGpsError(null);
+    try {
+      const res = await ownerFetch(`/api/routes/${encodeURIComponent(activeRoute.id)}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) {
+        const body = (await res.json()) as {error?: string};
+        throw new Error(body.error ?? 'Failed to delete route.');
+      }
+      const deletedId = activeRoute.id;
+      await idbCache.deleteRoute(deletedId);
+      setConfirmDeleteRoute(false);
+      setEditingRoute(false);
+      const fallback = routes.find((r) => r.id !== deletedId);
+      setSelectedRouteId(fallback?.id ?? '');
+      onRouteDeleted?.(deletedId);
+    } catch (err) {
+      if (err instanceof OwnerAuthRequiredError) {
+        onRequireOwnerAuth();
+      } else {
+        setGpsError(err instanceof Error ? err.message : 'Unable to delete route.');
+      }
+    } finally {
+      setSavingRouteEdit(false);
+    }
+  };
 
   const handleImportGpx = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -836,29 +992,140 @@ export function LiveRideTracker({
               </select>
 
               {activeRoute && (
-                <div className="flex items-center justify-between gap-2 pt-1">
-                  <span className="text-xs text-slate-500 truncate">
-                    Meetup: {activeRoute.meetupSpot}
-                  </span>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => downloadRouteGpx(activeRoute)}
-                      title="Download GPX file for bike computer or watch"
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 min-h-[36px]"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      GPX
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onShareRoute(activeRoute)}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 min-h-[36px]"
-                    >
-                      <Share2 className="w-3.5 h-3.5" />
-                      Share Route
-                    </button>
+                <div className="space-y-3 pt-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs text-slate-500 truncate min-w-0 flex-1">
+                      Meetup: {activeRoute.meetupSpot}
+                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => downloadRouteGpx(activeRoute)}
+                        title="Download GPX file for bike computer or watch"
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 min-h-[36px]"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        GPX
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onShareRoute(activeRoute)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 min-h-[36px]"
+                      >
+                        <Share2 className="w-3.5 h-3.5" />
+                        Share
+                      </button>
+                      {isOwner && trackingState !== 'active' && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={openRouteEditor}
+                            title="Edit route details"
+                            className="inline-flex items-center justify-center rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 min-h-[36px]"
+                            aria-label="Edit route"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingRoute(false);
+                              setConfirmDeleteRoute((v) => !v);
+                            }}
+                            title="Delete route"
+                            className="inline-flex items-center justify-center rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:text-red-700 hover:border-red-200 min-h-[36px]"
+                            aria-label="Delete route"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
+
+                  {confirmDeleteRoute && isOwner && (
+                    <div className="rounded-lg border border-red-200 bg-red-50 p-3 flex items-center justify-between gap-2 text-xs text-red-900">
+                      <span className="truncate font-medium">
+                        Delete &ldquo;{activeRoute.name}&rdquo;?
+                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteRoute(false)}
+                          className="rounded-md border border-red-200 bg-white px-2.5 py-1 font-semibold text-slate-700"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingRouteEdit}
+                          onClick={() => void handleDeleteActiveRoute()}
+                          className="rounded-md bg-red-600 px-2.5 py-1 font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                        >
+                          {savingRouteEdit ? 'Deleting...' : 'Delete'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {editingRoute && isOwner && (
+                    <form
+                      onSubmit={(e) => void handleSaveRouteEdit(e)}
+                      className="pt-3 border-t border-slate-200 space-y-2.5"
+                    >
+                      <input
+                        type="text"
+                        required
+                        value={editRouteName}
+                        onChange={(e) => setEditRouteName(e.target.value)}
+                        placeholder="Route name"
+                        className="w-full min-h-[36px] rounded-lg border border-slate-300 px-2.5 text-xs"
+                      />
+                      <div className="grid grid-cols-2 gap-2">
+                        <select
+                          value={editRouteRegion}
+                          onChange={(e) => setEditRouteRegion(e.target.value as BayAreaRegion)}
+                          className="min-h-[36px] rounded-lg border border-slate-300 px-2 text-xs bg-white"
+                        >
+                          <option value="Marin">Marin</option>
+                          <option value="Peninsula">Peninsula</option>
+                          <option value="East Bay">East Bay</option>
+                          <option value="San Francisco">San Francisco</option>
+                          <option value="South Bay">South Bay</option>
+                        </select>
+                        <input
+                          type="text"
+                          value={editRouteMeetup}
+                          onChange={(e) => setEditRouteMeetup(e.target.value)}
+                          placeholder="Meetup spot"
+                          className="min-h-[36px] rounded-lg border border-slate-300 px-2.5 text-xs"
+                        />
+                      </div>
+                      <textarea
+                        rows={2}
+                        value={editRouteDesc}
+                        onChange={(e) => setEditRouteDesc(e.target.value)}
+                        placeholder="Route description"
+                        className="w-full rounded-lg border border-slate-300 p-2 text-xs"
+                      />
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setEditingRoute(false)}
+                          className="min-h-[34px] rounded-lg border border-slate-300 px-3 text-xs font-semibold text-slate-700"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={savingRouteEdit}
+                          className="min-h-[34px] rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                        >
+                          {savingRouteEdit ? 'Saving...' : 'Save Route'}
+                        </button>
+                      </div>
+                    </form>
+                  )}
                 </div>
               )}
             </div>
@@ -868,9 +1135,11 @@ export function LiveRideTracker({
               <div className="flex items-center justify-between">
                 <span className="text-xs font-medium text-amber-400">
                   {trackingState === 'active'
-                    ? sourceType === 'gps'
-                      ? 'LIVE IPHONE GPS'
-                      : 'SIMULATED BAY AREA RIDE'
+                    ? autoPaused
+                      ? 'AUTO-PAUSED (AT STOP)'
+                      : sourceType === 'gps'
+                        ? 'LIVE IPHONE GPS'
+                        : 'SIMULATED BAY AREA RIDE'
                     : trackingState === 'paused'
                       ? 'RIDE PAUSED'
                       : 'READY TO TRACK'}
@@ -912,17 +1181,57 @@ export function LiveRideTracker({
                 </div>
               </div>
 
-              <div className="pt-2 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-slate-300 tabular-nums">
-                <span>
-                  Elapsed: {Math.floor(elapsedSec / 60)}:
-                  {String(elapsedSec % 60).padStart(2, '0')}
-                </span>
-                <span className="flex items-center gap-2">
-                  {wakeLockActive && (
-                    <span className="text-emerald-400">Screen Awake ·</span>
-                  )}
-                  <span>{gpsPoints.length} GPS pts</span>
-                </span>
+              <div className="pt-2 border-t border-slate-800 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-slate-300 tabular-nums">
+                  <span>
+                    Elapsed: {Math.floor(elapsedSec / 60)}:
+                    {String(elapsedSec % 60).padStart(2, '0')}
+                  </span>
+                  <span className="flex items-center gap-2">
+                    {wakeLockActive && (
+                      <span className="text-emerald-400">Screen Awake ·</span>
+                    )}
+                    <span>{gpsPoints.length} GPS pts</span>
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAutoPauseEnabled((v) => {
+                        if (v) {
+                          setAutoPaused(false);
+                          lowSpeedSinceRef.current = null;
+                        }
+                        return !v;
+                      });
+                    }}
+                    className={`min-h-[34px] rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                      autoPauseEnabled
+                        ? 'bg-slate-800 text-emerald-300 border border-emerald-500/40'
+                        : 'bg-slate-800/50 text-slate-400 border border-slate-700'
+                    }`}
+                  >
+                    Auto-Pause: {autoPauseEnabled ? 'On' : 'Off'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={toggleVoiceCues}
+                    className={`min-h-[34px] rounded-lg px-2.5 py-1 text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 transition-colors ${
+                      voiceCuesEnabled
+                        ? 'bg-slate-800 text-amber-300 border border-amber-500/40'
+                        : 'bg-slate-800/50 text-slate-400 border border-slate-700'
+                    }`}
+                  >
+                    {voiceCuesEnabled ? (
+                      <Volume2 className="w-3.5 h-3.5" />
+                    ) : (
+                      <VolumeX className="w-3.5 h-3.5" />
+                    )}
+                    Voice Splits: {voiceCuesEnabled ? 'On' : 'Off'}
+                  </button>
+                </div>
               </div>
             </div>
 

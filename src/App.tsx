@@ -28,11 +28,14 @@ import {
 import {
   clearOwnerToken,
   fetchOwnerAuthStatus,
+  OwnerAuthRequiredError,
+  ownerFetch,
 } from './services/ownerSession';
 import {initYouTubeAuth} from './services/youtubeAuth';
 import type {
   ClubSummary,
   CyclingRoute,
+  NextSaturdayRide,
   OwnerAuthStatus,
   OwnerProfile,
   RideEvent,
@@ -278,6 +281,64 @@ export default function App() {
       prev.map((ev) => (ev.id === updated.id ? updated : ev))
     );
     setSelectedEvent(updated);
+    if (navigator.onLine) {
+      void loadAllData();
+    }
+  };
+
+  const handleEventDeleted = (eventId: string) => {
+    setEvents((prev) => prev.filter((ev) => ev.id !== eventId));
+    if (selectedEvent?.id === eventId) {
+      setSelectedEvent(null);
+    }
+    setShareToast('Removed ride event.');
+    window.setTimeout(() => setShareToast(null), 2600);
+    if (navigator.onLine) {
+      void loadAllData();
+    }
+  };
+
+  const handleRouteUpdated = (updated: CyclingRoute) => {
+    setRoutes((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+    setShareToast(`Updated route: ${updated.name}`);
+    window.setTimeout(() => setShareToast(null), 2600);
+  };
+
+  const handleRouteDeleted = (routeId: string) => {
+    setRoutes((prev) => prev.filter((r) => r.id !== routeId));
+    if (selectedRouteId === routeId) {
+      setSelectedRouteId(null);
+    }
+    setShareToast('Deleted route.');
+    window.setTimeout(() => setShareToast(null), 2600);
+  };
+
+  const handleUpdateNextRide = async (nextRide: NextSaturdayRide | null) => {
+    try {
+      const res = await ownerFetch('/api/owner/profile', {
+        method: 'PATCH',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({nextRide}),
+      });
+      if (!res.ok) {
+        const body = (await res.json()) as {error?: string};
+        throw new Error(body.error ?? 'Failed to update schedule.');
+      }
+      const updated = (await res.json()) as OwnerProfile;
+      setOwnerProfile(updated);
+      void idbCache.saveOwnerProfile(updated);
+      setShareToast(
+        nextRide ? `Pinned Next Saturday Ride (${nextRide.date})` : 'Cleared pinned Saturday ride.'
+      );
+      window.setTimeout(() => setShareToast(null), 2800);
+    } catch (err) {
+      if (err instanceof OwnerAuthRequiredError) {
+        setShowOwnerModal(true);
+      } else {
+        setShareToast(err instanceof Error ? err.message : 'Unable to save schedule.');
+        window.setTimeout(() => setShareToast(null), 3200);
+      }
+    }
   };
 
   const handleRiderAdded = (created: RiderMember) => {
@@ -449,11 +510,14 @@ export default function App() {
                   routes={routes}
                   events={events}
                   topRiders={riders}
+                  ownerProfile={ownerProfile}
+                  isOwner={ownerAuth.authenticated}
                   linkedTeammatesCount={teammates.length}
                   onStartRide={handleStartRide}
                   onOpenEvent={(ev) => setSelectedEvent(ev)}
                   onNavigateTab={setActiveTab}
                   onShareRoute={(r) => void handleShareRoute(r)}
+                  onUpdateNextRide={handleUpdateNextRide}
                 />
               )}
 
@@ -464,6 +528,8 @@ export default function App() {
                   initialRouteId={selectedRouteId}
                   isOwner={ownerAuth.authenticated}
                   onRouteCreated={handleRouteCreated}
+                  onRouteUpdated={handleRouteUpdated}
+                  onRouteDeleted={handleRouteDeleted}
                   onEventSaved={handleEventSaved}
                   onShareRoute={(r) => void handleShareRoute(r)}
                   onRequireOwnerAuth={() => setShowOwnerModal(true)}
@@ -480,6 +546,7 @@ export default function App() {
                     setEvents((prev) => [ev, ...prev.filter((p) => p.id !== ev.id)]);
                     void loadAllData();
                   }}
+                  onEventDeleted={handleEventDeleted}
                   onRequireOwnerAuth={() => setShowOwnerModal(true)}
                 />
               )}
@@ -507,6 +574,7 @@ export default function App() {
                     setShareToast(`Cloned route: ${cloned.name}`);
                     window.setTimeout(() => setShareToast(null), 3200);
                   }}
+                  onBackupRestored={() => void loadAllData()}
                   onOpenArchitecture={() => setShowArchitectureModal(true)}
                 />
               )}
@@ -593,8 +661,10 @@ export default function App() {
         {selectedEvent && (
           <EventDetailModal
             event={selectedEvent}
+            isOwner={ownerAuth.authenticated}
             onClose={() => setSelectedEvent(null)}
             onEventUpdated={handleEventUpdated}
+            onEventDeleted={handleEventDeleted}
             onRequireOwnerAuth={() => setShowOwnerModal(true)}
             onOutboxChanged={() => void refreshOutboxCount()}
           />

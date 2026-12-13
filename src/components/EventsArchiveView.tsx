@@ -5,6 +5,7 @@ import {
   Film,
   Play,
   Search,
+  Trash2,
   Upload,
 } from 'lucide-react';
 import {useMemo, useRef, useState} from 'react';
@@ -18,6 +19,7 @@ interface EventsArchiveViewProps {
   isOwner?: boolean;
   onOpenEvent: (event: RideEvent) => void;
   onEventImported: (event: RideEvent) => void;
+  onEventDeleted?: (eventId: string) => void;
   onRequireOwnerAuth: () => void;
 }
 
@@ -28,12 +30,15 @@ export function EventsArchiveView({
   isOwner = false,
   onOpenEvent,
   onEventImported,
+  onEventDeleted,
   onRequireOwnerAuth,
 }: EventsArchiveViewProps) {
   const [query, setQuery] = useState('');
   const [regionFilter, setRegionFilter] = useState<string>('all');
   const [videoFilter, setVideoFilter] = useState<'all' | 'with-video' | 'needs-video'>('all');
   const [importStatus, setImportStatus] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const filteredEvents = useMemo(() => {
@@ -126,6 +131,32 @@ export function EventsArchiveView({
       }
     } finally {
       if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleDeleteEvent = async (eventId: string) => {
+    setDeletingId(eventId);
+    setImportStatus(null);
+    try {
+      const res = await ownerFetch(`/api/events/${encodeURIComponent(eventId)}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) {
+        const body = (await res.json()) as {error?: string};
+        throw new Error(body.error ?? 'Failed to delete event');
+      }
+      await idbCache.deleteEvent(eventId);
+      setConfirmDeleteId(null);
+      onEventDeleted?.(eventId);
+      setImportStatus('Event removed from archive.');
+    } catch (err) {
+      if (err instanceof OwnerAuthRequiredError) {
+        onRequireOwnerAuth();
+      } else {
+        setImportStatus(err instanceof Error ? err.message : 'Unable to delete event.');
+      }
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -314,6 +345,37 @@ export function EventsArchiveView({
                   <Download className="w-3.5 h-3.5" />
                   JSON
                 </button>
+
+                {isOwner &&
+                  (confirmDeleteId === ev.id ? (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={deletingId === ev.id}
+                        onClick={() => void handleDeleteEvent(ev.id)}
+                        className="min-h-[38px] rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                      >
+                        {deletingId === ev.id ? '...' : 'Confirm'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="min-h-[38px] rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(ev.id)}
+                      className="min-h-[38px] min-w-[38px] rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-500 hover:text-red-700 hover:border-red-200 inline-flex items-center justify-center"
+                      aria-label={`Delete ${ev.title}`}
+                      title="Delete event"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  ))}
               </div>
             </article>
           ))}

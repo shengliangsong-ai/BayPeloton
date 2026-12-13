@@ -292,3 +292,90 @@ export function parseGpxText(xmlText: string): ParsedGpxRide {
     elevationProfile: samples,
   };
 }
+
+function escapeIcsText(str: string): string {
+  return str
+    .replace(/\\/g, '\\\\')
+    .replace(/\r?\n/g, '\\n')
+    .replace(/,/g, '\\,')
+    .replace(/;/g, '\\;');
+}
+
+function parseStartTimeTo24h(timeStr: string): {hours: number; minutes: number} {
+  const m = timeStr.trim().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)?$/i);
+  if (!m) return {hours: 7, minutes: 30};
+  let hours = Number(m[1]);
+  const minutes = Number(m[2]);
+  const ampm = m[3]?.toUpperCase();
+  if (ampm === 'PM' && hours < 12) hours += 12;
+  if (ampm === 'AM' && hours === 12) hours = 0;
+  return {
+    hours: Math.max(0, Math.min(23, hours)),
+    minutes: Math.max(0, Math.min(59, minutes)),
+  };
+}
+
+export function downloadNextRideIcs(input: {
+  title: string;
+  date: string;
+  startTime: string;
+  meetupSpot: string;
+  distanceMi: number;
+  elevationGainFt: number;
+  durationMin?: number;
+  notes?: string;
+  routeUrl?: string;
+}) {
+  const [yr, mo, dy] = input.date.split('-').map((n) => Number(n));
+  const startDate = new Date(
+    Number.isFinite(yr) ? yr : new Date().getFullYear(),
+    Number.isFinite(mo) ? mo - 1 : new Date().getMonth(),
+    Number.isFinite(dy) ? dy : new Date().getDate()
+  );
+  const {hours, minutes} = parseStartTimeTo24h(input.startTime);
+  startDate.setHours(hours, minutes, 0, 0);
+  const durMs = Math.max(60, input.durationMin ?? 165) * 60 * 1000;
+  const endDate = new Date(startDate.getTime() + durMs);
+
+  const fmtLocal = (d: Date) =>
+    `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(
+      d.getDate()
+    ).padStart(2, '0')}T${String(d.getHours()).padStart(2, '0')}${String(
+      d.getMinutes()
+    ).padStart(2, '0')}00`;
+
+  const descriptionLines = [
+    `Bay Area Saturday Peloton — ${input.distanceMi} mi · +${input.elevationGainFt.toLocaleString()} ft`,
+    input.notes?.trim() || '',
+    input.routeUrl ? `Live Route & Map: ${input.routeUrl}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const lines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Bay Peloton//Saturday Ride//EN',
+    'BEGIN:VEVENT',
+    `UID:bay-peloton-${input.date}-${Date.now()}@baypeloton.local`,
+    `DTSTAMP:${new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')}`,
+    `DTSTART:${fmtLocal(startDate)}`,
+    `DTEND:${fmtLocal(endDate)}`,
+    `SUMMARY:${escapeIcsText(input.title)}`,
+    `LOCATION:${escapeIcsText(input.meetupSpot)}`,
+    `DESCRIPTION:${escapeIcsText(descriptionLines)}`,
+    'END:VEVENT',
+    'END:VCALENDAR',
+  ];
+
+  const blob = new Blob([lines.join('\r\n')], {
+    type: 'text/calendar;charset=utf-8',
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `bay-peloton-${input.date}.ics`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+

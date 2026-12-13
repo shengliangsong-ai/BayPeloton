@@ -33,6 +33,7 @@ interface TeamHubViewProps {
   onProfileUpdated: (profile: OwnerProfile) => void;
   onTeammatesChanged: (next: TeammateNode[]) => void;
   onRouteCloned?: (route: CyclingRoute) => void;
+  onBackupRestored?: () => void;
   onOpenArchitecture: () => void;
 }
 
@@ -45,6 +46,7 @@ export function TeamHubView({
   onProfileUpdated,
   onTeammatesChanged,
   onRouteCloned,
+  onBackupRestored,
   onOpenArchitecture,
 }: TeamHubViewProps) {
   const [editingProfile, setEditingProfile] = useState(false);
@@ -81,12 +83,18 @@ export function TeamHubView({
   const [syncingId, setSyncingId] = useState<string | null>(null);
   const [syncingAll, setSyncingAll] = useState(false);
   const [backingUp, setBackingUp] = useState(false);
+  const [restoringBackup, setRestoringBackup] = useState(false);
+  const [pendingRestore, setPendingRestore] = useState<{
+    rawText: string;
+    summaryText: string;
+  } | null>(null);
   const [cloningKey, setCloningKey] = useState<string | null>(null);
   const [copiedSite, setCopiedSite] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const importInputRef = useRef<HTMLInputElement | null>(null);
+  const restoreInputRef = useRef<HTMLInputElement | null>(null);
 
   const mySiteUrl =
     ownerProfile?.publicAppUrl ||
@@ -380,6 +388,78 @@ export function TeamHubView({
       }
     } finally {
       setBackingUp(false);
+    }
+  };
+
+  const handleSelectRestoreFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const rawText = await file.text();
+      const parsed = JSON.parse(rawText) as {
+        schema?: string;
+        routes?: unknown[];
+        events?: unknown[];
+        riders?: unknown[];
+        teammates?: unknown[];
+      };
+      if (parsed.schema !== 'bay-peloton-backup-v1') {
+        throw new Error('Please choose a valid bay-peloton-backup JSON file.');
+      }
+      const rCount = Array.isArray(parsed.routes) ? parsed.routes.length : 0;
+      const eCount = Array.isArray(parsed.events) ? parsed.events.length : 0;
+      const rdCount = Array.isArray(parsed.riders) ? parsed.riders.length : 0;
+      const tmCount = Array.isArray(parsed.teammates) ? parsed.teammates.length : 0;
+      setPendingRestore({
+        rawText,
+        summaryText: `Restore ${rCount} routes, ${eCount} events, ${rdCount} riders, and ${tmCount} teammate links from "${file.name}"?`,
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Invalid backup JSON file.');
+    } finally {
+      if (restoreInputRef.current) restoreInputRef.current.value = '';
+    }
+  };
+
+  const handleConfirmRestore = async () => {
+    if (!pendingRestore) return;
+    if (!ownerAuth.authenticated) {
+      onRequireOwnerAuth();
+      return;
+    }
+    setRestoringBackup(true);
+    setErrorMsg(null);
+    try {
+      const res = await ownerFetch('/api/backup/restore', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: pendingRestore.rawText,
+      });
+      const body = (await res.json()) as {
+        restoredRoutes?: number;
+        restoredEvents?: number;
+        restoredRiders?: number;
+        restoredTeammates?: number;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(body.error ?? 'Backup restore failed.');
+      }
+      setPendingRestore(null);
+      setStatusMsg(
+        `Restored ${body.restoredRoutes ?? 0} routes, ${body.restoredEvents ?? 0} events, ${body.restoredRiders ?? 0} riders, and ${body.restoredTeammates ?? 0} teammates.`
+      );
+      onBackupRestored?.();
+    } catch (err) {
+      if (err instanceof OwnerAuthRequiredError) {
+        onRequireOwnerAuth();
+      } else {
+        setErrorMsg(err instanceof Error ? err.message : 'Restore failed.');
+      }
+    } finally {
+      setRestoringBackup(false);
     }
   };
 
@@ -750,6 +830,23 @@ export function TeamHubView({
                   <Download className="w-3.5 h-3.5 text-amber-600" />
                   {backingUp ? 'Backing up...' : 'Backup'}
                 </button>
+                <input
+                  ref={restoreInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={(e) => void handleSelectRestoreFile(e)}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={restoringBackup}
+                  onClick={() => restoreInputRef.current?.click()}
+                  title="Restore routes, events, riders, and teammates from a Bay Peloton backup JSON"
+                  className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 inline-flex items-center gap-1.5"
+                >
+                  <Upload className="w-3.5 h-3.5 text-amber-600" />
+                  Restore
+                </button>
                 <button
                   type="button"
                   onClick={handleExportTeamLinks}
@@ -785,6 +882,29 @@ export function TeamHubView({
             )}
           </div>
         </div>
+
+        {pendingRestore && ownerAuth.authenticated && (
+          <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-950">
+            <span className="font-medium">{pendingRestore.summaryText}</span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setPendingRestore(null)}
+                className="min-h-[34px] rounded-lg border border-amber-300 bg-white px-3 font-semibold text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={restoringBackup}
+                onClick={() => void handleConfirmRestore()}
+                className="min-h-[34px] rounded-lg bg-amber-700 px-3.5 font-semibold text-white hover:bg-amber-800 disabled:opacity-50"
+              >
+                {restoringBackup ? 'Restoring...' : 'Confirm Restore'}
+              </button>
+            </div>
+          </div>
+        )}
 
         {showAddForm && ownerAuth.authenticated && (
           <form

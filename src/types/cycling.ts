@@ -115,6 +115,14 @@ export interface ClubSummary {
   }>;
 }
 
+export interface NextSaturdayRide {
+  routeId: string;
+  date: string;
+  startTime: string;
+  meetupSpot: string;
+  notes?: string;
+}
+
 export interface OwnerProfile {
   siteTitle: string;
   ownerName: string;
@@ -125,6 +133,7 @@ export interface OwnerProfile {
   githubRepoUrl?: string;
   groupName: string;
   bio: string;
+  nextRide?: NextSaturdayRide;
   updatedAt: string;
 }
 

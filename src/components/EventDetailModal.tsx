@@ -3,12 +3,14 @@ import {
   ExternalLink,
   Film,
   Link2,
+  Pencil,
   Play,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import {useEffect, useState} from 'react';
-import type {RideEvent} from '../types/cycling';
+import type {BayAreaRegion, RideEvent} from '../types/cycling';
 import {downloadEventGpx, downloadEventJson, formatDuration} from '../services/geoUtils';
 import {idbCache} from '../services/indexedDb';
 import {generateEventRecapVideo} from '../services/videoGenerator';
@@ -26,16 +28,20 @@ import {ElevationProfileChart} from './ElevationProfileChart';
 
 interface EventDetailModalProps {
   event: RideEvent;
+  isOwner?: boolean;
   onClose: () => void;
   onEventUpdated: (updated: RideEvent) => void;
+  onEventDeleted?: (eventId: string) => void;
   onRequireOwnerAuth: () => void;
   onOutboxChanged?: () => void;
 }
 
 export function EventDetailModal({
   event,
+  isOwner = false,
   onClose,
   onEventUpdated,
+  onEventDeleted,
   onRequireOwnerAuth,
   onOutboxChanged,
 }: EventDetailModalProps) {
@@ -53,6 +59,17 @@ export function EventDetailModal({
   const [pendingOverwriteUrl, setPendingOverwriteUrl] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const [editingEvent, setEditingEvent] = useState(false);
+  const [confirmDeleteEvent, setConfirmDeleteEvent] = useState(false);
+  const [savingEventEdit, setSavingEventEdit] = useState(false);
+  const [editTitle, setEditTitle] = useState(event.title);
+  const [editRouteName, setEditRouteName] = useState(event.routeName);
+  const [editDate, setEditDate] = useState(event.date);
+  const [editStartTime, setEditStartTime] = useState(event.startTime);
+  const [editRegion, setEditRegion] = useState<BayAreaRegion>(event.region);
+  const [editRiderCount, setEditRiderCount] = useState(event.riderCount);
+  const [editNotes, setEditNotes] = useState(event.notes);
 
   // Load cached generated video blob from IndexedDB if available
   useEffect(() => {
@@ -253,6 +270,81 @@ export function EventDetailModal({
     }
   };
 
+  const openEventEditor = () => {
+    setEditTitle(event.title);
+    setEditRouteName(event.routeName);
+    setEditDate(event.date);
+    setEditStartTime(event.startTime);
+    setEditRegion(event.region);
+    setEditRiderCount(event.riderCount);
+    setEditNotes(event.notes);
+    setConfirmDeleteEvent(false);
+    setEditingEvent(true);
+  };
+
+  const handleSaveEventEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingEventEdit(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const res = await ownerFetch(`/api/events/${encodeURIComponent(event.id)}`, {
+        method: 'PATCH',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          title: editTitle.trim(),
+          routeName: editRouteName.trim(),
+          date: editDate,
+          startTime: editStartTime.trim(),
+          region: editRegion,
+          riderCount: editRiderCount,
+          notes: editNotes.trim(),
+        }),
+      });
+      const data = (await res.json()) as RideEvent & {error?: string};
+      if (!res.ok) {
+        throw new Error(data.error ?? 'Failed to update event.');
+      }
+      await idbCache.saveEvent(data);
+      onEventUpdated(data);
+      setEditingEvent(false);
+      setStatusMessage('Saturday event details updated.');
+    } catch (err) {
+      if (err instanceof OwnerAuthRequiredError) {
+        onRequireOwnerAuth();
+      } else {
+        setErrorMessage(err instanceof Error ? err.message : 'Could not update event.');
+      }
+    } finally {
+      setSavingEventEdit(false);
+    }
+  };
+
+  const handleDeleteEvent = async () => {
+    setSavingEventEdit(true);
+    setErrorMessage(null);
+    try {
+      const res = await ownerFetch(`/api/events/${encodeURIComponent(event.id)}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) {
+        const body = (await res.json()) as {error?: string};
+        throw new Error(body.error ?? 'Failed to delete event.');
+      }
+      await idbCache.deleteEvent(event.id);
+      onEventDeleted?.(event.id);
+      onClose();
+    } catch (err) {
+      if (err instanceof OwnerAuthRequiredError) {
+        onRequireOwnerAuth();
+      } else {
+        setErrorMessage(err instanceof Error ? err.message : 'Delete failed.');
+      }
+    } finally {
+      setSavingEventEdit(false);
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/65 sm:p-4 backdrop-blur-sm"
@@ -292,8 +384,33 @@ export function EventDetailModal({
               title="Download structured trip JSON file"
             >
               <Download className="w-3.5 h-3.5" />
-              Trip JSON
+              JSON
             </button>
+            {isOwner && (
+              <>
+                <button
+                  type="button"
+                  onClick={openEventEditor}
+                  className="min-h-[40px] min-w-[40px] rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 inline-flex items-center justify-center"
+                  title="Edit event details"
+                  aria-label="Edit event"
+                >
+                  <Pencil className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingEvent(false);
+                    setConfirmDeleteEvent((v) => !v);
+                  }}
+                  className="min-h-[40px] min-w-[40px] rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:text-red-700 hover:border-red-200 inline-flex items-center justify-center"
+                  title="Delete event"
+                  aria-label="Delete event"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              </>
+            )}
             <button
               type="button"
               onClick={onClose}
@@ -306,6 +423,149 @@ export function EventDetailModal({
         </div>
 
         <div className="p-6 space-y-6">
+          {confirmDeleteEvent && isOwner && (
+            <div className="rounded-xl border border-red-200 bg-red-50 p-4 flex flex-wrap items-center justify-between gap-3 text-xs text-red-900">
+              <span className="font-semibold">
+                Permanently remove &ldquo;{event.title}&rdquo; from this archive?
+              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteEvent(false)}
+                  className="min-h-[36px] rounded-lg border border-red-200 bg-white px-3 font-semibold text-slate-700"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={savingEventEdit}
+                  onClick={() => void handleDeleteEvent()}
+                  className="min-h-[36px] rounded-lg bg-red-600 px-3.5 font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                >
+                  {savingEventEdit ? 'Deleting...' : 'Confirm Delete'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {editingEvent && isOwner && (
+            <form
+              onSubmit={(e) => void handleSaveEventEdit(e)}
+              className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3"
+            >
+              <h3 className="text-sm font-bold text-slate-900">Edit Event Details</h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    Event Title
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editTitle}
+                    onChange={(e) => setEditTitle(e.target.value)}
+                    className="w-full min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    Route Name
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editRouteName}
+                    onChange={(e) => setEditRouteName(e.target.value)}
+                    className="w-full min-h-[38px] rounded-lg border border-slate-300 bg-white px-3 text-xs"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      Date
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      value={editDate}
+                      onChange={(e) => setEditDate(e.target.value)}
+                      className="w-full min-h-[38px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      Start Time
+                    </label>
+                    <input
+                      type="text"
+                      value={editStartTime}
+                      onChange={(e) => setEditStartTime(e.target.value)}
+                      className="w-full min-h-[38px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      Region
+                    </label>
+                    <select
+                      value={editRegion}
+                      onChange={(e) => setEditRegion(e.target.value as BayAreaRegion)}
+                      className="w-full min-h-[38px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                    >
+                      <option value="Marin">Marin</option>
+                      <option value="Peninsula">Peninsula</option>
+                      <option value="East Bay">East Bay</option>
+                      <option value="San Francisco">San Francisco</option>
+                      <option value="South Bay">South Bay</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      Riders
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={150}
+                      value={editRiderCount}
+                      onChange={(e) => setEditRiderCount(Number(e.target.value))}
+                      className="w-full min-h-[38px] rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-mono"
+                    />
+                  </div>
+                </div>
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  Notes
+                </label>
+                <textarea
+                  rows={2}
+                  value={editNotes}
+                  onChange={(e) => setEditNotes(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white p-2.5 text-xs"
+                />
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingEvent(false)}
+                  className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingEventEdit}
+                  className="min-h-[36px] rounded-lg bg-slate-900 px-3.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                >
+                  {savingEventEdit ? 'Saving...' : 'Save Changes'}
+                </button>
+              </div>
+            </form>
+          )}
+
           {/* Stats Bar */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
