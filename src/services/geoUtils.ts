@@ -41,16 +41,45 @@ export function computeElevationGainFt(samples: ElevationSample[]): number {
   return Math.round(gain);
 }
 
+export function interpolateElevationFromProfile(
+  lat: number,
+  lng: number,
+  profile: ElevationSample[]
+): number | null {
+  if (!profile || profile.length === 0) return null;
+  let bestDist = Infinity;
+  let bestElev: number | null = null;
+  for (const s of profile) {
+    const d = haversineMiles({lat, lng}, {lat: s.lat, lng: s.lng});
+    if (d < bestDist) {
+      bestDist = d;
+      bestElev = s.elevationFt;
+    }
+  }
+  // Use cached route elevation if rider is within 0.6 miles of the route
+  return bestDist <= 0.6 ? bestElev : null;
+}
+
 export function buildElevationSamplesFromPoints(
   points: LatLngPoint[]
 ): ElevationSample[] {
   if (points.length === 0) return [];
   let runningDistMi = 0;
+  let lastKnownElevFt = 0;
+  for (const pt of points) {
+    if (pt.elevationM != null) {
+      lastKnownElevFt = Math.round(metersToFeet(pt.elevationM));
+      break;
+    }
+  }
+
   return points.map((pt, i) => {
     if (i > 0) {
       runningDistMi += haversineMiles(points[i - 1], pt);
     }
-    const elevFt = pt.elevationM != null ? Math.round(metersToFeet(pt.elevationM)) : 0;
+    const elevFt =
+      pt.elevationM != null ? Math.round(metersToFeet(pt.elevationM)) : lastKnownElevFt;
+    lastKnownElevFt = elevFt;
     return {
       distanceMi: Number(runningDistMi.toFixed(2)),
       elevationFt: elevFt,

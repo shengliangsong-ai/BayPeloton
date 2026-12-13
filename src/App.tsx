@@ -19,6 +19,10 @@ import {OfflineIndicator} from './components/PWAInstallButton';
 import {TeamHubView} from './components/TeamHubView';
 import {idbCache} from './services/indexedDb';
 import {
+  computeOfflineSummary,
+  flushOfflineOutbox,
+} from './services/offlineSync';
+import {
   clearOwnerToken,
   fetchOwnerAuthStatus,
 } from './services/ownerSession';
@@ -49,11 +53,23 @@ export default function App() {
   });
   const [showOwnerModal, setShowOwnerModal] = useState(false);
 
+  const [pendingSyncCount, setPendingSyncCount] = useState(0);
+  const [isSyncingOutbox, setIsSyncingOutbox] = useState(false);
+
   const [loading, setLoading] = useState(true);
   const [selectedRouteId, setSelectedRouteId] = useState<string | null>(null);
   const [selectedEvent, setSelectedEvent] = useState<RideEvent | null>(null);
   const [shareToast, setShareToast] = useState<string | null>(null);
   const [quotaExceeded, setQuotaExceeded] = useState(false);
+
+  const refreshOutboxCount = useCallback(async () => {
+    try {
+      const items = await idbCache.getOutbox();
+      setPendingSyncCount(items.length);
+    } catch {
+      setPendingSyncCount(0);
+    }
+  }, []);
 
   // Listen for Google Maps Demo Key quota errors
   useEffect(() => {
@@ -69,6 +85,7 @@ export default function App() {
   }, []);
 
   const loadAllData = useCallback(async () => {
+    await refreshOutboxCount();
     try {
       const [
         sumRes,
@@ -103,45 +120,100 @@ export default function App() {
         setEvents(eventsData);
         setRiders(ridersData);
 
-        if (profileRes.ok) {
-          setOwnerProfile((await profileRes.json()) as OwnerProfile);
-        }
-        if (matesRes.ok) {
-          setTeammates((await matesRes.json()) as TeammateNode[]);
-        }
-
+        void idbCache.saveSummary(sumData);
         void idbCache.saveRoutes(routesData);
         void idbCache.saveEvents(eventsData);
         void idbCache.saveRiders(ridersData);
+
+        if (profileRes.ok) {
+          const prof = (await profileRes.json()) as OwnerProfile;
+          setOwnerProfile(prof);
+          void idbCache.saveOwnerProfile(prof);
+        }
+        if (matesRes.ok) {
+          const mates = (await matesRes.json()) as TeammateNode[];
+          setTeammates(mates);
+          void idbCache.saveTeammates(mates);
+        }
       } else {
         throw new Error('Server fetch returned non-OK status');
       }
     } catch {
-      // Offline fallback from IndexedDB
-      const [cachedRoutes, cachedEvents, cachedRiders] = await Promise.all([
+      // 100% Offline fallback from IndexedDB for all 5 views
+      const [
+        cachedRoutes,
+        cachedEvents,
+        cachedRiders,
+        cachedSummary,
+        cachedProfile,
+        cachedMates,
+      ] = await Promise.all([
         idbCache.getRoutes(),
         idbCache.getEvents(),
         idbCache.getRiders(),
+        idbCache.getSummary(),
+        idbCache.getOwnerProfile(),
+        idbCache.getTeammates(),
       ]);
+
+      const sortedEvents = [...cachedEvents].sort((a, b) =>
+        b.date.localeCompare(a.date)
+      );
+      const sortedRiders = [...cachedRiders].sort(
+        (a, b) => b.totalDistanceMi - a.totalDistanceMi
+      );
+
       if (cachedRoutes.length > 0) setRoutes(cachedRoutes);
-      if (cachedEvents.length > 0) {
-        setEvents(
-          [...cachedEvents].sort((a, b) => b.date.localeCompare(a.date))
-        );
-      }
-      if (cachedRiders.length > 0) {
-        setRiders(
-          [...cachedRiders].sort((a, b) => b.totalDistanceMi - a.totalDistanceMi)
-        );
+      if (sortedEvents.length > 0) setEvents(sortedEvents);
+      if (sortedRiders.length > 0) setRiders(sortedRiders);
+      if (cachedProfile) setOwnerProfile(cachedProfile);
+      if (cachedMates.length > 0) setTeammates(cachedMates);
+
+      if (cachedSummary) {
+        setSummary(cachedSummary);
+      } else if (sortedRiders.length > 0 || sortedEvents.length > 0) {
+        setSummary(computeOfflineSummary(sortedRiders, sortedEvents));
       }
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [refreshOutboxCount]);
 
   useEffect(() => {
     void loadAllData();
   }, [loadAllData]);
+
+  const handleSyncOutbox = useCallback(async () => {
+    setIsSyncingOutbox(true);
+    try {
+      const result = await flushOfflineOutbox();
+      setPendingSyncCount(result.remainingCount);
+      if (result.needsOwnerAuth) {
+        setShowOwnerModal(true);
+        setShareToast('Unlock Owner mode to sync your offline rides to the server.');
+        window.setTimeout(() => setShareToast(null), 3500);
+      } else if (result.syncedCount > 0) {
+        setShareToast(`Synced ${result.syncedCount} offline ride update(s) to server.`);
+        window.setTimeout(() => setShareToast(null), 3200);
+        await loadAllData();
+      }
+    } finally {
+      setIsSyncingOutbox(false);
+    }
+  }, [loadAllData]);
+
+  // Auto-sync offline outbox when browser regains connectivity
+  useEffect(() => {
+    const onOnline = () => {
+      if (pendingSyncCount > 0) {
+        void handleSyncOutbox();
+      } else {
+        void loadAllData();
+      }
+    };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [pendingSyncCount, handleSyncOutbox, loadAllData]);
 
   // Support shared route links like ?route=marin-headlands-hawk-hill
   useEffect(() => {
@@ -181,13 +253,19 @@ export default function App() {
 
   const handleRouteCreated = (created: CyclingRoute) => {
     setRoutes((prev) => [created, ...prev]);
-    setShareToast(`Saved & shared route: ${created.name}`);
+    setShareToast(`Saved route: ${created.name}`);
     window.setTimeout(() => setShareToast(null), 3200);
   };
 
   const handleEventSaved = (saved: RideEvent) => {
-    setEvents((prev) => [saved, ...prev]);
-    void loadAllData();
+    setEvents((prev) => {
+      const next = [saved, ...prev];
+      setSummary((cur) => cur ?? computeOfflineSummary(riders, next));
+      return next;
+    });
+    if (navigator.onLine) {
+      void loadAllData();
+    }
     setSelectedEvent(saved);
   };
 
@@ -200,7 +278,9 @@ export default function App() {
 
   const handleRiderAdded = (created: RiderMember) => {
     setRiders((prev) => [created, ...prev]);
-    void loadAllData();
+    if (navigator.onLine) {
+      void loadAllData();
+    }
   };
 
   const handleOwnerButtonClick = () => {
@@ -359,6 +439,7 @@ export default function App() {
                   onEventSaved={handleEventSaved}
                   onShareRoute={(r) => void handleShareRoute(r)}
                   onRequireOwnerAuth={() => setShowOwnerModal(true)}
+                  onOutboxChanged={() => void refreshOutboxCount()}
                 />
               )}
 
@@ -404,7 +485,7 @@ export default function App() {
               {ownerProfile?.ownerName ?? 'Bay Peloton'} · {ownerProfile?.groupName ?? 'Saturday Morning Bay Area Cycling Club'}
             </span>
             <span>
-              Owner-Locked Trip JSON + IndexedDB Offline Cache · Federated <code className="font-mono">/api/team/feed</code>
+              100% Offline PWA + IndexedDB Outbox · Owner-Locked JSON · Federated <code className="font-mono">/api/team/feed</code>
             </span>
           </div>
         </footer>
@@ -452,6 +533,7 @@ export default function App() {
             onClose={() => setSelectedEvent(null)}
             onEventUpdated={handleEventUpdated}
             onRequireOwnerAuth={() => setShowOwnerModal(true)}
+            onOutboxChanged={() => void refreshOutboxCount()}
           />
         )}
 
@@ -462,8 +544,12 @@ export default function App() {
             onClose={() => setShowOwnerModal(false)}
             onAuthenticated={(next) => {
               setOwnerAuth(next);
-              setShareToast('Owner editing unlocked for this browser session.');
-              window.setTimeout(() => setShareToast(null), 2800);
+              if (pendingSyncCount > 0 && navigator.onLine) {
+                void handleSyncOutbox();
+              } else {
+                setShareToast('Owner editing unlocked for this browser session.');
+                window.setTimeout(() => setShareToast(null), 2800);
+              }
             }}
           />
         )}
@@ -475,7 +561,11 @@ export default function App() {
           </div>
         )}
 
-        <OfflineIndicator />
+        <OfflineIndicator
+          pendingSyncCount={pendingSyncCount}
+          isSyncing={isSyncingOutbox}
+          onSyncNow={() => void handleSyncOutbox()}
+        />
       </div>
     </APIProvider>
   );

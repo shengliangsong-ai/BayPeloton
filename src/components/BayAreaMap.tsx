@@ -2,12 +2,18 @@ import {
   AdvancedMarker,
   Map as GoogleMap,
   Pin,
+  useApiIsLoaded,
   useMap,
   useMapsLibrary,
 } from '@vis.gl/react-google-maps';
-import {useCallback, useEffect, useRef, useState} from 'react';
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {useOnlineStatus} from '../hooks/usePWAInstall';
+import {
+  computeTrackDistanceMi,
+  haversineMiles,
+  metersToFeet,
+} from '../services/geoUtils';
 import type {ElevationSample, RouteWaypoint} from '../types/cycling';
-import {computeTrackDistanceMi, metersToFeet} from '../services/geoUtils';
 
 interface BayAreaMapProps {
   routePath: Array<{lat: number; lng: number}>;
@@ -18,7 +24,249 @@ interface BayAreaMapProps {
   followCurrentPosition?: boolean;
 }
 
-export function BayAreaMap({
+function OfflineVectorTrailMap({
+  routePath,
+  liveTrackPath,
+  waypoints,
+  currentPosition,
+  heightClassName,
+  isOnline,
+}: {
+  routePath: Array<{lat: number; lng: number}>;
+  liveTrackPath: Array<{lat: number; lng: number}>;
+  waypoints: RouteWaypoint[];
+  currentPosition: {lat: number; lng: number} | null;
+  heightClassName: string;
+  isOnline: boolean;
+}) {
+  const projected = useMemo(() => {
+    const allPts: Array<{lat: number; lng: number}> = [
+      ...routePath,
+      ...liveTrackPath,
+      ...waypoints.map((w) => ({lat: w.lat, lng: w.lng})),
+      ...(currentPosition ? [currentPosition] : []),
+    ];
+
+    const fallback = [{lat: 37.8045, lng: -122.4648}];
+    const source = allPts.length > 0 ? allPts : fallback;
+
+    let minLat = Infinity;
+    let maxLat = -Infinity;
+    let minLng = Infinity;
+    let maxLng = -Infinity;
+    for (const p of source) {
+      if (p.lat < minLat) minLat = p.lat;
+      if (p.lat > maxLat) maxLat = p.lat;
+      if (p.lng < minLng) minLng = p.lng;
+      if (p.lng > maxLng) maxLng = p.lng;
+    }
+
+    const latSpan = Math.max(0.015, maxLat - minLat);
+    const lngSpan = Math.max(0.015, maxLng - minLng);
+    const padLat = latSpan * 0.14;
+    const padLng = lngSpan * 0.14;
+
+    const w = 800;
+    const h = 440;
+    const padX = 44;
+    const padY = 36;
+    const innerW = w - padX * 2;
+    const innerH = h - padY * 2;
+
+    const toXY = (pt: {lat: number; lng: number}) => {
+      const x =
+        padX +
+        ((pt.lng - (minLng - padLng)) / (lngSpan + padLng * 2)) * innerW;
+      const y =
+        padY +
+        (1 - (pt.lat - (minLat - padLat)) / (latSpan + padLat * 2)) * innerH;
+      return {x, y};
+    };
+
+    const routeD = routePath
+      .map((p, idx) => {
+        const {x, y} = toXY(p);
+        return `${idx === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${y.toFixed(1)}`;
+      })
+      .join(' ');
+
+    const liveD = liveTrackPath
+      .map((p, idx) => {
+        const {x, y} = toXY(p);
+        return `${idx === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${y.toFixed(1)}`;
+      })
+      .join(' ');
+
+    const wpCoords = waypoints.map((wp) => ({
+      ...wp,
+      ...toXY(wp),
+    }));
+    const currentXY = currentPosition ? toXY(currentPosition) : null;
+
+    const spanMiles = haversineMiles(
+      {lat: minLat, lng: minLng},
+      {lat: minLat, lng: maxLng}
+    );
+
+    return {routeD, liveD, wpCoords, currentXY, spanMiles, w, h};
+  }, [routePath, liveTrackPath, waypoints, currentPosition]);
+
+  return (
+    <div
+      className={`relative w-full overflow-hidden rounded-xl border border-slate-300 bg-slate-950 ${heightClassName}`}
+    >
+      <svg
+        viewBox={`0 0 ${projected.w} ${projected.h}`}
+        className="w-full h-full"
+        preserveAspectRatio="xMidYMid meet"
+        aria-label="Offline GPS & cached route trail map"
+      >
+        <defs>
+          <pattern
+            id="offlineTopoGrid"
+            width="40"
+            height="40"
+            patternUnits="userSpaceOnUse"
+          >
+            <path
+              d="M 40 0 L 0 0 0 40"
+              fill="none"
+              stroke="rgba(148, 163, 184, 0.14)"
+              strokeWidth="1"
+            />
+          </pattern>
+        </defs>
+
+        <rect
+          width={projected.w}
+          height={projected.h}
+          fill="#0F172A"
+        />
+        <rect
+          width={projected.w}
+          height={projected.h}
+          fill="url(#offlineTopoGrid)"
+        />
+
+        {/* Cached Planned Route Polyline */}
+        {projected.routeD && (
+          <path
+            d={projected.routeD}
+            fill="none"
+            stroke="#D97706"
+            strokeWidth="4.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            strokeOpacity="0.92"
+          />
+        )}
+
+        {/* Live GPS Breadcrumb Trail */}
+        {projected.liveD && (
+          <path
+            d={projected.liveD}
+            fill="none"
+            stroke="#10B981"
+            strokeWidth="5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        )}
+
+        {/* Waypoint Markers */}
+        {projected.wpCoords.map((wp, idx) => (
+          <g key={`${wp.label}-${idx}`}>
+            <circle
+              cx={wp.x}
+              cy={wp.y}
+              r="9"
+              fill={idx === 0 ? '#0F172A' : '#D97706'}
+              stroke="#FFFFFF"
+              strokeWidth="2.5"
+            />
+            <text
+              x={wp.x}
+              y={wp.y + 3.5}
+              textAnchor="middle"
+              fill="#FFFFFF"
+              fontSize="10"
+              fontWeight="700"
+              fontFamily="JetBrains Mono, monospace"
+            >
+              {idx === 0 ? 'S' : String(idx)}
+            </text>
+          </g>
+        ))}
+
+        {/* Current Live iPhone GPS Position */}
+        {projected.currentXY && (
+          <g>
+            <circle
+              cx={projected.currentXY.x}
+              cy={projected.currentXY.y}
+              r="14"
+              fill="rgba(16, 185, 129, 0.28)"
+            />
+            <circle
+              cx={projected.currentXY.x}
+              cy={projected.currentXY.y}
+              r="7"
+              fill="#10B981"
+              stroke="#FFFFFF"
+              strokeWidth="2.5"
+            />
+          </g>
+        )}
+
+        {/* Compass & Scale */}
+        <g transform="translate(752, 34)">
+          <circle r="16" fill="rgba(15, 23, 42, 0.85)" stroke="rgba(148, 163, 184, 0.35)" />
+          <text
+            y="4"
+            textAnchor="middle"
+            fill="#F59E0B"
+            fontSize="11"
+            fontWeight="700"
+            fontFamily="JetBrains Mono, monospace"
+          >
+            N
+          </text>
+        </g>
+      </svg>
+
+      <div className="absolute top-3 left-3 flex flex-wrap items-center gap-2">
+        <span className="rounded-md bg-slate-900/90 border border-slate-700 px-2.5 py-1 text-[11px] font-semibold text-amber-300">
+          {isOnline
+            ? 'Trail Vector View (Loading Map Tiles...)'
+            : '100% Offline Trail Map · Local GPS Active'}
+        </span>
+        {currentPosition && (
+          <span className="rounded-md bg-slate-900/90 border border-slate-700 px-2.5 py-1 text-[11px] font-mono text-emerald-300 tabular-nums">
+            {currentPosition.lat.toFixed(4)}, {currentPosition.lng.toFixed(4)}
+          </span>
+        )}
+      </div>
+
+      <div className="absolute bottom-3 left-3 flex items-center gap-3 text-[11px] text-slate-300 bg-slate-900/85 border border-slate-800 rounded-md px-2.5 py-1">
+        <span className="inline-flex items-center gap-1.5">
+          <span className="w-3 h-0.5 bg-amber-500 inline-block" />
+          Cached Route
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="w-3 h-0.5 bg-emerald-500 inline-block" />
+          Live GPS
+        </span>
+        {projected.spanMiles > 0 && (
+          <span className="font-mono text-slate-400">
+            ~{projected.spanMiles.toFixed(1)} mi span
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function InteractiveGoogleMap({
   routePath,
   liveTrackPath = [],
   waypoints = [],
@@ -161,6 +409,43 @@ export function BayAreaMap({
   );
 }
 
+export function BayAreaMap(props: BayAreaMapProps) {
+  const isOnline = useOnlineStatus();
+  const apiIsLoaded = useApiIsLoaded();
+  const [preferOfflineView, setPreferOfflineView] = useState(false);
+
+  const showOfflineVector = !isOnline || !apiIsLoaded || preferOfflineView;
+
+  return (
+    <div className="space-y-2">
+      {showOfflineVector ? (
+        <OfflineVectorTrailMap
+          routePath={props.routePath}
+          liveTrackPath={props.liveTrackPath ?? []}
+          waypoints={props.waypoints ?? []}
+          currentPosition={props.currentPosition ?? null}
+          heightClassName={props.heightClassName ?? 'h-[340px] md:h-[420px]'}
+          isOnline={isOnline}
+        />
+      ) : (
+        <InteractiveGoogleMap {...props} />
+      )}
+
+      {isOnline && apiIsLoaded && (
+        <div className="flex justify-end">
+          <button
+            type="button"
+            onClick={() => setPreferOfflineView((v) => !v)}
+            className="text-[11px] font-medium text-slate-500 hover:text-slate-800 underline"
+          >
+            {preferOfflineView ? 'Switch to Google Maps Tiles' : 'Switch to Offline Vector Trail'}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /**
  * Hook wrapping modern Google Maps Routes API (Route.computeRoutes)
  * and ElevationService.getElevationAlongPath() for creating & sharing Bay Area cycling routes.
@@ -185,7 +470,7 @@ export function useGoogleRouteBuilder() {
       elevationProfile: ElevationSample[];
     } | null> => {
       if (!routesLib || !elevationLib) {
-        setError('Google Maps libraries are still loading.');
+        setError('Google Maps libraries are unavailable offline or still loading.');
         return null;
       }
 

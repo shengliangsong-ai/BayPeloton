@@ -78,30 +78,46 @@ export function ElevationProfileChart({
 
   const midElev = Math.round((minElev + maxElev) / 2);
 
+  const scrubAtClientX = (clientX: number, svgEl: SVGSVGElement) => {
+    const rect = svgEl.getBoundingClientRect();
+    const relX = ((clientX - rect.left) / rect.width) * width;
+    const clampedX = Math.max(padL, Math.min(width - padR, relX));
+    let nearest = 0;
+    let bestDist = Infinity;
+    for (let i = 0; i < points.length; i++) {
+      const d = Math.abs(points[i].x - clampedX);
+      if (d < bestDist) {
+        bestDist = d;
+        nearest = i;
+      }
+    }
+    setHoverIdx(nearest);
+    onHoverSample?.(points[nearest].sample);
+  };
+
   return (
     <div className="relative w-full select-none">
       <svg
         viewBox={`0 0 ${width} ${height}`}
-        className="w-full h-auto overflow-visible"
+        className="w-full h-auto overflow-visible touch-pan-y"
         onMouseLeave={() => {
           setHoverIdx(null);
           onHoverSample?.(null);
         }}
-        onMouseMove={(e) => {
-          const rect = e.currentTarget.getBoundingClientRect();
-          const relX = ((e.clientX - rect.left) / rect.width) * width;
-          const clampedX = Math.max(padL, Math.min(width - padR, relX));
-          let nearest = 0;
-          let bestDist = Infinity;
-          for (let i = 0; i < points.length; i++) {
-            const d = Math.abs(points[i].x - clampedX);
-            if (d < bestDist) {
-              bestDist = d;
-              nearest = i;
-            }
+        onMouseMove={(e) => scrubAtClientX(e.clientX, e.currentTarget)}
+        onTouchStart={(e) => {
+          if (e.touches[0]) {
+            scrubAtClientX(e.touches[0].clientX, e.currentTarget);
           }
-          setHoverIdx(nearest);
-          onHoverSample?.(points[nearest].sample);
+        }}
+        onTouchMove={(e) => {
+          if (e.touches[0]) {
+            scrubAtClientX(e.touches[0].clientX, e.currentTarget);
+          }
+        }}
+        onTouchEnd={() => {
+          setHoverIdx(null);
+          onHoverSample?.(null);
         }}
       >
         <defs>

@@ -26,9 +26,11 @@ import {
   computeElevationGainFt,
   computeTrackDistanceMi,
   formatDuration,
+  interpolateElevationFromProfile,
   metersToFeet,
 } from '../services/geoUtils';
 import {idbCache} from '../services/indexedDb';
+import {isLikelyOfflineError} from '../services/offlineSync';
 import {OwnerAuthRequiredError, ownerFetch} from '../services/ownerSession';
 import {BayAreaMap, useGoogleRouteBuilder} from './BayAreaMap';
 import {ElevationProfileChart} from './ElevationProfileChart';
@@ -41,6 +43,7 @@ interface LiveRideTrackerProps {
   onEventSaved: (event: RideEvent) => void;
   onShareRoute: (route: CyclingRoute) => void;
   onRequireOwnerAuth: () => void;
+  onOutboxChanged?: () => void;
 }
 
 export function LiveRideTracker({
@@ -51,6 +54,7 @@ export function LiveRideTracker({
   onEventSaved,
   onShareRoute,
   onRequireOwnerAuth,
+  onOutboxChanged,
 }: LiveRideTrackerProps) {
   const [mode, setMode] = useState<'track' | 'create-route'>('track');
   const [selectedRouteId, setSelectedRouteId] = useState<string>(
@@ -190,15 +194,35 @@ export function LiveRideTracker({
         const {latitude, longitude, altitude, speed, accuracy} = pos.coords;
         let elevM = altitude ?? undefined;
         if (elevM === undefined) {
-          // Enrich missing iOS/browser altitude via Google Maps Elevation API (throttled every 12s)
-          const now = Date.now();
-          if (now - lastElevLookupRef.current > 12000) {
-            lastElevLookupRef.current = now;
-            const ft = await lookupPointElevationFt(latitude, longitude);
-            if (ft !== null) {
-              elevM = ft / 3.28084;
-              setCurrentElevFt(ft);
-              setElevSourceNote('Google Maps Elevation API');
+          // 1. Try offline cached route elevation profile first (works in airplane mode)
+          const offlineElevFt = interpolateElevationFromProfile(
+            latitude,
+            longitude,
+            activeRoute?.elevationProfile ?? []
+          );
+          if (offlineElevFt !== null && !navigator.onLine) {
+            elevM = offlineElevFt / 3.28084;
+            setCurrentElevFt(offlineElevFt);
+            setElevSourceNote('Offline Cached Route Elevation');
+          } else {
+            // 2. When online, enrich via Google Maps Elevation API (throttled every 12s)
+            const now = Date.now();
+            if (navigator.onLine && now - lastElevLookupRef.current > 12000) {
+              lastElevLookupRef.current = now;
+              const ft = await lookupPointElevationFt(latitude, longitude);
+              if (ft !== null) {
+                elevM = ft / 3.28084;
+                setCurrentElevFt(ft);
+                setElevSourceNote('Google Maps Elevation API');
+              } else if (offlineElevFt !== null) {
+                elevM = offlineElevFt / 3.28084;
+                setCurrentElevFt(offlineElevFt);
+                setElevSourceNote('Cached Route Elevation Fallback');
+              }
+            } else if (offlineElevFt !== null) {
+              elevM = offlineElevFt / 3.28084;
+              setCurrentElevFt(offlineElevFt);
+              setElevSourceNote('Cached Route Elevation');
             }
           }
         } else {
@@ -349,40 +373,81 @@ export function LiveRideTracker({
         Math.round(elapsedSec / 60) || activeRoute?.estimatedDurationMin || 155
       );
 
-      const res = await ownerFetch('/api/events', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({
-          title: tripTitle.trim(),
-          date: new Date().toISOString().slice(0, 10),
-          startTime: '07:30 AM',
-          region: activeRoute?.region ?? 'Marin',
-          routeId: activeRoute?.id ?? 'custom-gps-track',
-          routeName: activeRoute?.name ?? tripTitle.trim(),
-          distanceMi: finalDist,
-          elevationGainFt: finalGain,
-          durationMin: finalDurationMin,
-          riderCount: tripRiderCount,
-          notes: tripNotes.trim(),
-          path: finalPath,
-          elevationProfile: finalProfile,
-          coverImage: activeRoute?.coverImage,
-          status: 'completed',
-          recordedBy: tripRiderName,
-        }),
-      });
+      const payload = {
+        title: tripTitle.trim(),
+        date: new Date().toISOString().slice(0, 10),
+        startTime: '07:30 AM',
+        region: activeRoute?.region ?? 'Marin',
+        routeId: activeRoute?.id ?? 'custom-gps-track',
+        routeName: activeRoute?.name ?? tripTitle.trim(),
+        distanceMi: finalDist,
+        elevationGainFt: finalGain,
+        durationMin: finalDurationMin,
+        riderCount: tripRiderCount,
+        notes: tripNotes.trim(),
+        path: finalPath,
+        elevationProfile: finalProfile,
+        coverImage: activeRoute?.coverImage,
+        status: 'completed' as const,
+        recordedBy: tripRiderName,
+      };
 
-      if (!res.ok) {
-        const body = (await res.json()) as {error?: string};
-        throw new Error(body.error ?? 'Failed to save ride event JSON.');
+      const saveOfflineFallback = async () => {
+        const tempId = `offline-${Date.now()}`;
+        const avgSpeedMph = Number((finalDist / (finalDurationMin / 60)).toFixed(1));
+        const localEvent: RideEvent = {
+          id: tempId,
+          ...payload,
+          avgSpeedMph,
+          attendeeIds: [],
+          topClimbers: [],
+        };
+        await idbCache.saveEvent(localEvent);
+        await idbCache.enqueueOutbox({
+          id: `outbox-ev-${Date.now()}`,
+          kind: 'create-event',
+          localTempId: tempId,
+          label: localEvent.title,
+          payload,
+          createdAt: new Date().toISOString(),
+        });
+        await idbCache.clearDraftTrack();
+        handleResetTrack();
+        setShowFinishDialog(false);
+        onOutboxChanged?.();
+        onEventSaved(localEvent);
+      };
+
+      if (!navigator.onLine) {
+        await saveOfflineFallback();
+        return;
       }
 
-      const saved = (await res.json()) as RideEvent;
-      await idbCache.saveEvent(saved);
-      await idbCache.clearDraftTrack();
-      handleResetTrack();
-      setShowFinishDialog(false);
-      onEventSaved(saved);
+      try {
+        const res = await ownerFetch('/api/events', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify(payload),
+        });
+
+        if (!res.ok) {
+          const body = (await res.json()) as {error?: string};
+          throw new Error(body.error ?? 'Failed to save ride event JSON.');
+        }
+
+        const saved = (await res.json()) as RideEvent;
+        await idbCache.saveEvent(saved);
+        await idbCache.clearDraftTrack();
+        handleResetTrack();
+        setShowFinishDialog(false);
+        onEventSaved(saved);
+      } catch (innerErr) {
+        if (isLikelyOfflineError(innerErr)) {
+          await saveOfflineFallback();
+          return;
+        }
+        throw innerErr;
+      }
     } catch (err) {
       if (err instanceof OwnerAuthRequiredError) {
         onRequireOwnerAuth();
@@ -411,48 +476,89 @@ export function LiveRideTracker({
   const handleSaveNewRoute = async () => {
     if (!builtPreview || !newRouteName.trim()) return;
     setSavingRoute(true);
-    try {
-      const res = await ownerFetch('/api/routes', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({
-          name: newRouteName.trim(),
-          region: newRouteRegion,
-          meetupSpot: originText.trim(),
-          distanceMi: builtPreview.distanceMi,
-          elevationGainFt: builtPreview.elevationGainFt,
-          estimatedDurationMin: builtPreview.estimatedDurationMin,
-          difficulty:
-            builtPreview.elevationGainFt > 2200 ? 'Climbing Loop' : 'Steady Tempo',
-          description: `Bay Area cycling route from ${originText.trim()} to ${destText.trim()}.`,
-          waypoints: [
-            {
-              label: originText.trim(),
-              lat: builtPreview.path[0].lat,
-              lng: builtPreview.path[0].lng,
-            },
-            {
-              label: destText.trim(),
-              lat: builtPreview.path[builtPreview.path.length - 1].lat,
-              lng: builtPreview.path[builtPreview.path.length - 1].lng,
-            },
-          ],
-          path: builtPreview.path,
-          elevationProfile: builtPreview.elevationProfile,
-          createdBy: tripRiderName,
-        }),
+    const routePayload = {
+      name: newRouteName.trim(),
+      region: newRouteRegion,
+      meetupSpot: originText.trim(),
+      distanceMi: builtPreview.distanceMi,
+      elevationGainFt: builtPreview.elevationGainFt,
+      estimatedDurationMin: builtPreview.estimatedDurationMin,
+      difficulty:
+        builtPreview.elevationGainFt > 2200
+          ? ('Climbing Loop' as const)
+          : ('Steady Tempo' as const),
+      description: `Bay Area cycling route from ${originText.trim()} to ${destText.trim()}.`,
+      waypoints: [
+        {
+          label: originText.trim(),
+          lat: builtPreview.path[0].lat,
+          lng: builtPreview.path[0].lng,
+        },
+        {
+          label: destText.trim(),
+          lat: builtPreview.path[builtPreview.path.length - 1].lat,
+          lng: builtPreview.path[builtPreview.path.length - 1].lng,
+        },
+      ],
+      path: builtPreview.path,
+      elevationProfile: builtPreview.elevationProfile,
+      createdBy: tripRiderName,
+    };
+
+    const saveRouteOffline = async () => {
+      const tempId = `offline-route-${Date.now()}`;
+      const localRoute: CyclingRoute = {
+        id: tempId,
+        ...routePayload,
+        coverImage: '/src/assets/images/bay_area_hero_ride_1797142446172.jpg',
+        createdAt: new Date().toISOString(),
+      };
+      await idbCache.saveRoute(localRoute);
+      await idbCache.enqueueOutbox({
+        id: `outbox-route-${Date.now()}`,
+        kind: 'create-route',
+        localTempId: tempId,
+        label: localRoute.name,
+        payload: routePayload,
+        createdAt: new Date().toISOString(),
       });
-      if (!res.ok) {
-        const body = (await res.json()) as {error?: string};
-        throw new Error(body.error ?? 'Failed to save route');
-      }
-      const created = (await res.json()) as CyclingRoute;
-      await idbCache.saveRoute(created);
-      onRouteCreated(created);
-      setSelectedRouteId(created.id);
+      onOutboxChanged?.();
+      onRouteCreated(localRoute);
+      setSelectedRouteId(localRoute.id);
       setBuiltPreview(null);
       setNewRouteName('');
       setMode('track');
+    };
+
+    try {
+      if (!navigator.onLine) {
+        await saveRouteOffline();
+        return;
+      }
+      try {
+        const res = await ownerFetch('/api/routes', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify(routePayload),
+        });
+        if (!res.ok) {
+          const body = (await res.json()) as {error?: string};
+          throw new Error(body.error ?? 'Failed to save route');
+        }
+        const created = (await res.json()) as CyclingRoute;
+        await idbCache.saveRoute(created);
+        onRouteCreated(created);
+        setSelectedRouteId(created.id);
+        setBuiltPreview(null);
+        setNewRouteName('');
+        setMode('track');
+      } catch (innerErr) {
+        if (isLikelyOfflineError(innerErr)) {
+          await saveRouteOffline();
+          return;
+        }
+        throw innerErr;
+      }
     } catch (err) {
       if (err instanceof OwnerAuthRequiredError) {
         onRequireOwnerAuth();

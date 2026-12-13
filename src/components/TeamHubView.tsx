@@ -24,7 +24,7 @@ import type {
   TeammateNode,
 } from '../types/cycling';
 import {OwnerAuthRequiredError, ownerFetch} from '../services/ownerSession';
-import {PWAInstallButton} from './PWAInstallButton';
+import {OfflinePrepButton, PWAInstallButton} from './PWAInstallButton';
 
 interface TeamHubViewProps {
   ownerProfile: OwnerProfile | null;
@@ -383,6 +383,7 @@ export function TeamHubView({
 
         <div className="flex flex-wrap items-center gap-2">
           <PWAInstallButton />
+          <OfflinePrepButton />
           <button
             type="button"
             onClick={handleExportTeamLinks}

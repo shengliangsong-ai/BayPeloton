@@ -11,7 +11,7 @@ import {
 import {useState} from 'react';
 import type {ClubSummary, CyclingRoute, RideEvent, RiderMember} from '../types/cycling';
 import {formatDuration} from '../services/geoUtils';
-import {PWAInstallButton} from './PWAInstallButton';
+import {OfflinePrepButton, PWAInstallButton} from './PWAInstallButton';
 
 interface DashboardViewProps {
   summary: ClubSummary | null;
@@ -83,6 +83,8 @@ export function DashboardView({
               </button>
 
               <PWAInstallButton />
+
+              <OfflinePrepButton variant="dark-hero" />
 
               <button
                 type="button"

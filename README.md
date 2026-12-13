@@ -12,6 +12,10 @@ Instead of paying for a central database, **every rider runs their own personal 
 
 ## Features
 
+- **100% Offline PWA & Trail Map**:
+  - Service Worker (`vite-plugin-pwa` + Workbox) precaches the app shell, icons, fonts, images, and caches `/api/*` data (`NetworkFirst`), paired with a **Prepare Offline** 1-tap pre-cache button.
+  - Automatically falls back to a **100% Offline Vector Trail & GPS Map** with cached route elevation interpolation when cell service drops in Marin or Skyline redwoods.
+  - Queues finished rides, custom routes, and YouTube links into an **IndexedDB Outbox** and automatically syncs them when back online.
 - **Install to iPhone Home Screen (PWA)**: Includes Apple Touch Icon (`180x180`), Web App Manifest, offline service worker, and an in-app **Add to iPhone Home** guide (`Safari -> Share -> Add to Home Screen`).
 - **Live iPhone GPS + Google Maps Elevation & Routes**:
   - Reads `navigator.geolocation.watchPosition` (coordinates + GPS altitude) and supplements missing/noisy altitude with **Google Maps Elevation API**.
@@ -26,6 +30,43 @@ Instead of paying for a central database, **every rider runs their own personal 
 - **Owner-Only Edit Protection + Federated Team Hub**:
   - Public visitors can view your dashboard, routes, elevation charts, and watch YouTube videos, while all write actions require your **Owner Passcode**.
   - Every deployed app exposes a public read-only `GET /api/team/feed` endpoint so teammates can link and sync each other's apps into one shared peloton network (plus export/import `bay-peloton-team-links.json`).
+
+---
+
+## API Cost & Per-Event Breakdown
+
+For a typical weekly Saturday ride (**2.5–3 hours, 25–30 miles**), the real-world cost for your personal website / iPhone Home Screen app is **$0 per event ($0/month)** because every service either has no monetary fee or stays comfortably inside Google's free monthly usage caps.
+
+### 1. Service-by-Service Pricing
+
+| Service / API | Tier & Free Monthly Cap | Rate After Free Cap | When Bay Peloton Calls It |
+| :--- | :--- | :--- | :--- |
+| **Maps JavaScript API** (*Dynamic Maps*) | **10,000** map loads / month (Essentials) | **$7.00** per 1,000 loads | Only when an online map view mounts (Live Ride tab, Route Builder, or Event Detail modal). Dashboard, Archive, Leaderboard, Team Hub, and offline vector map = **0 calls**. |
+| **Routes API** (`Route.computeRoutes` *Essentials*) | **10,000** calls / month (Essentials) | **$5.00** per 1,000 calls | **1 call** only when clicking **Calculate Google Maps Route** to create a brand-new route. Re-riding or sharing saved routes = **0 calls**. |
+| **Elevation API** (*Elevation*) | **5,000** calls / month (Pro) | **$5.00** per 1,000 calls | **1 call** (`96` path samples) per newly built route. During live tracking, it calls at most **once every 12 seconds** *only if* the phone is online **and** iPhone GPS `altitude` is unavailable (outdoors on iPhone, native GPS `altitude` is normally present → **0 calls**). Offline mode uses cached route elevation (**0 calls**). |
+| **YouTube Data API v3** | **10,000** free quota units / day | **$0** (quota-limited) | Uploading a recap video (`videos.insert`) uses ~1,600 units (~6 uploads/day free per Google Cloud project). |
+| **iPhone GPS, Video Render, IndexedDB & JSON Files** | Unlimited | **$0** | Runs 100% on-device / on your own host (`navigator.geolocation`, Canvas + `MediaRecorder`, IndexedDB, local `./data/*.json`). |
+
+### 2. Estimated Cost Per Saturday Ride (4 Saturdays / Month)
+
+- **Setup A — Each Rider Runs Their Own App + Own Project *(Recommended)***:
+  - **Dynamic Maps:** ~1–3 loads/Saturday (~4–12/mo vs. 10,000 free) → **$0**
+  - **Routes API:** 0–1 call/Saturday (~0–4/mo vs. 10,000 free) → **$0**
+  - **Elevation API:** 0–1 call/Saturday when iPhone native GPS `altitude` is present (and even if missing for an entire 3-hour ride at 1 call / 12 sec = 900 calls/Saturday → 3,600/mo, still under the 5,000 free monthly cap) → **$0**
+  - **YouTube Upload & Storage:** **$0**
+  - **Total per Saturday event:** **$0.00**
+- **Setup B — 100 Riders Share One Single Website & One API Key**:
+  - **Dynamic Maps:** ~300 loads/Saturday (~1,200/mo vs. 10,000 free) → **$0**
+  - **Routes API:** ~1–2 new routes/Saturday (~4–8/mo vs. 10,000 free) → **$0**
+  - **Elevation API:** ~1–5 calls/Saturday when riders use native iPhone GPS `altitude` or offline cached trail mode (**$0**). *(Note: if 25+ riders simultaneously tracked live online without native GPS `altitude` for 3 hours, they could trigger ~22,500 calls/Saturday = ~90,000/mo → after the 5,000 free cap, ~$425/mo or ~$106/Saturday. Having each rider deploy their own copy avoids this completely.)*
+
+### 3. Production Billing Notes
+
+- Moving from a demo key to your own production Google Cloud project requires attaching a billing account (new Cloud accounts include a **$300 trial credit**), even when usage stays within the **$0** monthly free caps. Set a low Google Cloud billing alert (e.g., $1 or $5) for peace of mind.
+- Official pricing references:
+  - [Google Maps Platform Pricing](https://mapsplatform.google.com/pricing/?utm_campaign=gmp_mcp_codeassist_v1_aistudio)
+  - [Google Maps Platform Core Services Pricing Sheet](https://cloud.google.com/maps-platform/pricing/sheet?utm_campaign=gmp_mcp_codeassist_v1_aistudio)
+  - [Google Maps Billing & Pricing FAQ](https://developers.google.com/maps/billing-and-pricing/faq?utm_campaign=gmp_mcp_codeassist_v1_aistudio)
 
 ---
 

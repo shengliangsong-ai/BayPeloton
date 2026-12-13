@@ -12,6 +12,7 @@ import type {RideEvent} from '../types/cycling';
 import {downloadEventJson, formatDuration} from '../services/geoUtils';
 import {idbCache} from '../services/indexedDb';
 import {generateEventRecapVideo} from '../services/videoGenerator';
+import {isLikelyOfflineError} from '../services/offlineSync';
 import {OwnerAuthRequiredError, ownerFetch} from '../services/ownerSession';
 import {
   getYouTubeAccessToken,
@@ -28,6 +29,7 @@ interface EventDetailModalProps {
   onClose: () => void;
   onEventUpdated: (updated: RideEvent) => void;
   onRequireOwnerAuth: () => void;
+  onOutboxChanged?: () => void;
 }
 
 export function EventDetailModal({
@@ -35,6 +37,7 @@ export function EventDetailModal({
   onClose,
   onEventUpdated,
   onRequireOwnerAuth,
+  onOutboxChanged,
 }: EventDetailModalProps) {
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [videoBlob, setVideoBlob] = useState<Blob | null>(null);
@@ -167,22 +170,50 @@ export function EventDetailModal({
   };
 
   const persistYouTubeUrl = async (url: string, title?: string) => {
-    const res = await ownerFetch(`/api/events/${encodeURIComponent(event.id)}/video`, {
-      method: 'PATCH',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({
-        youtubeUrl: url,
-        youtubeTitle: title ?? event.title,
-      }),
-    });
-    if (!res.ok) {
-      const body = (await res.json()) as {error?: string};
-      throw new Error(body.error ?? 'Failed to save YouTube link to event JSON.');
+    try {
+      const res = await ownerFetch(`/api/events/${encodeURIComponent(event.id)}/video`, {
+        method: 'PATCH',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          youtubeUrl: url,
+          youtubeTitle: title ?? event.title,
+        }),
+      });
+      if (!res.ok) {
+        const body = (await res.json()) as {error?: string};
+        throw new Error(body.error ?? 'Failed to save YouTube link to event JSON.');
+      }
+      const updated = (await res.json()) as RideEvent;
+      await idbCache.saveEvent(updated);
+      setManualUrlInput(updated.youtubeUrl ?? '');
+      onEventUpdated(updated);
+    } catch (err) {
+      if (isLikelyOfflineError(err)) {
+        const updated: RideEvent = {
+          ...event,
+          youtubeUrl: url,
+          youtubeTitle: title ?? event.title,
+        };
+        await idbCache.saveEvent(updated);
+        await idbCache.enqueueOutbox({
+          id: `outbox-video-${Date.now()}`,
+          kind: 'attach-video',
+          label: `YouTube link for ${event.routeName}`,
+          payload: {
+            eventId: event.id,
+            youtubeUrl: url,
+            youtubeTitle: title ?? event.title,
+          },
+          createdAt: new Date().toISOString(),
+        });
+        setManualUrlInput(url);
+        onEventUpdated(updated);
+        onOutboxChanged?.();
+        setStatusMessage('Offline: Saved YouTube link locally and queued sync.');
+        return;
+      }
+      throw err;
     }
-    const updated = (await res.json()) as RideEvent;
-    await idbCache.saveEvent(updated);
-    setManualUrlInput(updated.youtubeUrl ?? '');
-    onEventUpdated(updated);
   };
 
   const handleSaveManualUrl = async (e: React.FormEvent) => {

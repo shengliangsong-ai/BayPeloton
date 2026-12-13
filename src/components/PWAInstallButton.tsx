@@ -1,6 +1,18 @@
-import {Check, Copy, Download, Share, Smartphone, WifiOff, X} from 'lucide-react';
-import {useState} from 'react';
+import {
+  Check,
+  CloudDownload,
+  Copy,
+  Download,
+  RefreshCw,
+  Share,
+  Smartphone,
+  WifiOff,
+  X,
+} from 'lucide-react';
+import {useEffect, useState} from 'react';
 import {useOnlineStatus, usePWAInstall} from '../hooks/usePWAInstall';
+import {idbCache} from '../services/indexedDb';
+import {precacheForOfflineRide} from '../services/offlineSync';
 
 export function PWAInstallButton({compact = false}: {compact?: boolean}) {
   const {isInstallable, isInstalled, isIOS, install} = usePWAInstall();
@@ -145,14 +157,123 @@ export function PWAInstallButton({compact = false}: {compact?: boolean}) {
   );
 }
 
-export function OfflineIndicator() {
+export function OfflinePrepButton({
+  variant = 'light',
+}: {
+  variant?: 'light' | 'dark-hero';
+}) {
   const isOnline = useOnlineStatus();
-  if (isOnline) return null;
+  const [preparing, setPreparing] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [summaryMsg, setSummaryMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    void idbCache.getLastOfflinePrepAt().then(setLastSyncedAt);
+  }, []);
+
+  const handlePrepare = async () => {
+    if (!isOnline) return;
+    setPreparing(true);
+    try {
+      const res = await precacheForOfflineRide();
+      setLastSyncedAt(res.timestamp);
+      setSummaryMsg(`Offline Ready (${res.routesCount} routes, ${res.eventsCount} rides)`);
+      window.setTimeout(() => setSummaryMsg(null), 4000);
+    } catch {
+      setSummaryMsg('Offline cache unavailable');
+      window.setTimeout(() => setSummaryMsg(null), 3000);
+    } finally {
+      setPreparing(false);
+    }
+  };
+
+  const buttonClass =
+    variant === 'dark-hero'
+      ? 'inline-flex items-center gap-2 rounded-lg border border-white/30 bg-white/10 backdrop-blur-sm px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/20 transition-colors whitespace-nowrap shrink-0 min-h-[40px]'
+      : 'inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 min-h-[40px]';
 
   return (
-    <div className="fixed bottom-20 lg:bottom-4 left-4 z-50 flex items-center gap-2 rounded-lg bg-amber-700 px-3.5 py-2 text-xs font-medium text-white shadow-lg">
-      <WifiOff className="w-3.5 h-3.5 shrink-0" />
-      <span>Offline Mode — Using IndexedDB cached rides</span>
+    <button
+      type="button"
+      disabled={!isOnline || preparing}
+      onClick={() => void handlePrepare()}
+      title={
+        lastSyncedAt
+          ? `Last cached for offline rides: ${new Date(lastSyncedAt).toLocaleString()}`
+          : 'Download all routes, events, images, and roster into IndexedDB for 100% offline use'
+      }
+      className={buttonClass}
+    >
+      {summaryMsg ? (
+        <>
+          <Check className="w-4 h-4 text-emerald-400" />
+          <span>{summaryMsg}</span>
+        </>
+      ) : (
+        <>
+          <CloudDownload
+            className={`w-4 h-4 ${
+              variant === 'dark-hero' ? 'text-emerald-400' : 'text-emerald-600'
+            } ${preparing ? 'animate-pulse' : ''}`}
+          />
+          <span>
+            {preparing
+              ? 'Caching Offline...'
+              : lastSyncedAt
+                ? 'Offline Ready'
+                : 'Prepare Offline'}
+          </span>
+        </>
+      )}
+    </button>
+  );
+}
+
+export function OfflineIndicator({
+  pendingSyncCount = 0,
+  isSyncing = false,
+  onSyncNow,
+}: {
+  pendingSyncCount?: number;
+  isSyncing?: boolean;
+  onSyncNow?: () => void;
+}) {
+  const isOnline = useOnlineStatus();
+
+  if (isOnline && pendingSyncCount === 0) return null;
+
+  return (
+    <div
+      className={`fixed bottom-20 md:bottom-4 left-4 z-50 flex items-center gap-2.5 rounded-lg px-3.5 py-2 text-xs font-medium text-white shadow-lg ${
+        !isOnline ? 'bg-amber-700' : 'bg-slate-900'
+      }`}
+    >
+      {!isOnline ? (
+        <>
+          <WifiOff className="w-3.5 h-3.5 shrink-0" />
+          <span>
+            100% Offline Mode · IndexedDB Active
+            {pendingSyncCount > 0 ? ` (${pendingSyncCount} queued)` : ''}
+          </span>
+        </>
+      ) : (
+        <>
+          <RefreshCw
+            className={`w-3.5 h-3.5 shrink-0 ${isSyncing ? 'animate-spin' : ''}`}
+          />
+          <span>{pendingSyncCount} offline update(s) ready to sync</span>
+          {onSyncNow && (
+            <button
+              type="button"
+              disabled={isSyncing}
+              onClick={onSyncNow}
+              className="rounded bg-amber-600 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-amber-500"
+            >
+              {isSyncing ? 'Syncing...' : 'Sync Now'}
+            </button>
+          )}
+        </>
+      )}
     </div>
   );
 }

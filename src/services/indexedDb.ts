@@ -1,12 +1,15 @@
 import type {
+  ClubSummary,
   CyclingRoute,
   LatLngPoint,
+  OwnerProfile,
   RideEvent,
   RiderMember,
+  TeammateNode,
 } from '../types/cycling';
 
 const DB_NAME = 'BayPelotonDB';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 export interface StoredRideVideo {
   eventId: string;
@@ -22,6 +25,21 @@ export interface DraftLiveTrack {
   routeName: string;
   startedAt: number;
   points: LatLngPoint[];
+}
+
+export interface OfflineOutboxItem {
+  id: string;
+  kind: 'create-event' | 'create-route' | 'attach-video' | 'add-rider';
+  localTempId?: string;
+  label: string;
+  payload: Record<string, unknown>;
+  createdAt: string;
+}
+
+interface MetaRecord<T = unknown> {
+  key: string;
+  value: T;
+  updatedAt: string;
 }
 
 function openDB(): Promise<IDBDatabase> {
@@ -48,9 +66,32 @@ function openDB(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains('videos')) {
         db.createObjectStore('videos', {keyPath: 'eventId'});
       }
+      if (!db.objectStoreNames.contains('teammates')) {
+        db.createObjectStore('teammates', {keyPath: 'id'});
+      }
+      if (!db.objectStoreNames.contains('meta')) {
+        db.createObjectStore('meta', {keyPath: 'key'});
+      }
+      if (!db.objectStoreNames.contains('outbox')) {
+        db.createObjectStore('outbox', {keyPath: 'id'});
+      }
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error ?? new Error('Failed to open IndexedDB'));
+  });
+}
+
+async function replaceAll<T>(storeName: string, items: T[]): Promise<void> {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, 'readwrite');
+    const store = tx.objectStore(storeName);
+    store.clear();
+    for (const item of items) {
+      store.put(item);
+    }
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
   });
 }
 
@@ -114,14 +155,57 @@ async function deleteOne(storeName: string, key: string): Promise<void> {
 export const idbCache = {
   saveEvents: (events: RideEvent[]) => putAll('events', events),
   saveEvent: (event: RideEvent) => putOne('events', event),
+  deleteEvent: (id: string) => deleteOne('events', id),
   getEvents: () => getAll<RideEvent>('events'),
 
   saveRoutes: (routes: CyclingRoute[]) => putAll('routes', routes),
   saveRoute: (route: CyclingRoute) => putOne('routes', route),
+  deleteRoute: (id: string) => deleteOne('routes', id),
   getRoutes: () => getAll<CyclingRoute>('routes'),
 
   saveRiders: (riders: RiderMember[]) => putAll('riders', riders),
+  saveRider: (rider: RiderMember) => putOne('riders', rider),
   getRiders: () => getAll<RiderMember>('riders'),
+
+  saveTeammates: (teammates: TeammateNode[]) => replaceAll('teammates', teammates),
+  getTeammates: () => getAll<TeammateNode>('teammates'),
+
+  saveSummary: (summary: ClubSummary) =>
+    putOne<MetaRecord<ClubSummary>>('meta', {
+      key: 'summary',
+      value: summary,
+      updatedAt: new Date().toISOString(),
+    }),
+  getSummary: async (): Promise<ClubSummary | null> => {
+    const rec = await getOne<MetaRecord<ClubSummary>>('meta', 'summary');
+    return rec?.value ?? null;
+  },
+
+  saveOwnerProfile: (profile: OwnerProfile) =>
+    putOne<MetaRecord<OwnerProfile>>('meta', {
+      key: 'ownerProfile',
+      value: profile,
+      updatedAt: new Date().toISOString(),
+    }),
+  getOwnerProfile: async (): Promise<OwnerProfile | null> => {
+    const rec = await getOne<MetaRecord<OwnerProfile>>('meta', 'ownerProfile');
+    return rec?.value ?? null;
+  },
+
+  saveLastOfflinePrepAt: (iso: string) =>
+    putOne<MetaRecord<string>>('meta', {
+      key: 'lastOfflinePrepAt',
+      value: iso,
+      updatedAt: iso,
+    }),
+  getLastOfflinePrepAt: async (): Promise<string | null> => {
+    const rec = await getOne<MetaRecord<string>>('meta', 'lastOfflinePrepAt');
+    return rec?.value ?? null;
+  },
+
+  enqueueOutbox: (item: OfflineOutboxItem) => putOne('outbox', item),
+  getOutbox: () => getAll<OfflineOutboxItem>('outbox'),
+  removeOutboxItem: (id: string) => deleteOne('outbox', id),
 
   saveDraftTrack: (track: DraftLiveTrack) => putOne('draftTrack', track),
   getDraftTrack: () => getOne<DraftLiveTrack>('draftTrack', 'active'),
