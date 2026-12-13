@@ -3,7 +3,10 @@ import {
   Activity,
   Calendar,
   Compass,
+  Lock,
   Trophy,
+  Unlock,
+  Users,
 } from 'lucide-react';
 import {useCallback, useEffect, useState} from 'react';
 import {DashboardView} from './components/DashboardView';
@@ -11,17 +14,26 @@ import {EventDetailModal} from './components/EventDetailModal';
 import {EventsArchiveView} from './components/EventsArchiveView';
 import {LeaderboardView} from './components/LeaderboardView';
 import {LiveRideTracker} from './components/LiveRideTracker';
+import {OwnerAuthModal} from './components/OwnerAuthModal';
 import {OfflineIndicator} from './components/PWAInstallButton';
+import {TeamHubView} from './components/TeamHubView';
 import {idbCache} from './services/indexedDb';
+import {
+  clearOwnerToken,
+  fetchOwnerAuthStatus,
+} from './services/ownerSession';
 import {initYouTubeAuth} from './services/youtubeAuth';
 import type {
   ClubSummary,
   CyclingRoute,
+  OwnerAuthStatus,
+  OwnerProfile,
   RideEvent,
   RiderMember,
+  TeammateNode,
 } from './types/cycling';
 
-type ActiveTab = 'dashboard' | 'live' | 'events' | 'leaderboard';
+type ActiveTab = 'dashboard' | 'live' | 'events' | 'leaderboard' | 'team';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
@@ -29,6 +41,14 @@ export default function App() {
   const [routes, setRoutes] = useState<CyclingRoute[]>([]);
   const [events, setEvents] = useState<RideEvent[]>([]);
   const [riders, setRiders] = useState<RiderMember[]>([]);
+  const [ownerProfile, setOwnerProfile] = useState<OwnerProfile | null>(null);
+  const [teammates, setTeammates] = useState<TeammateNode[]>([]);
+  const [ownerAuth, setOwnerAuth] = useState<OwnerAuthStatus>({
+    mode: 'unclaimed',
+    authenticated: false,
+  });
+  const [showOwnerModal, setShowOwnerModal] = useState(false);
+
   const [loading, setLoading] = useState(true);
   const [selectedRouteId, setSelectedRouteId] = useState<string | null>(null);
   const [selectedEvent, setSelectedEvent] = useState<RideEvent | null>(null);
@@ -50,12 +70,25 @@ export default function App() {
 
   const loadAllData = useCallback(async () => {
     try {
-      const [sumRes, routesRes, eventsRes, ridersRes] = await Promise.all([
+      const [
+        sumRes,
+        routesRes,
+        eventsRes,
+        ridersRes,
+        profileRes,
+        matesRes,
+        authStatus,
+      ] = await Promise.all([
         fetch('/api/summary'),
         fetch('/api/routes'),
         fetch('/api/events'),
         fetch('/api/riders'),
+        fetch('/api/owner/profile'),
+        fetch('/api/teammates'),
+        fetchOwnerAuthStatus(),
       ]);
+
+      setOwnerAuth(authStatus);
 
       if (sumRes.ok && routesRes.ok && eventsRes.ok && ridersRes.ok) {
         const [sumData, routesData, eventsData, ridersData] = (await Promise.all([
@@ -69,6 +102,13 @@ export default function App() {
         setRoutes(routesData);
         setEvents(eventsData);
         setRiders(ridersData);
+
+        if (profileRes.ok) {
+          setOwnerProfile((await profileRes.json()) as OwnerProfile);
+        }
+        if (matesRes.ok) {
+          setTeammates((await matesRes.json()) as TeammateNode[]);
+        }
 
         void idbCache.saveRoutes(routesData);
         void idbCache.saveEvents(eventsData);
@@ -163,6 +203,17 @@ export default function App() {
     void loadAllData();
   };
 
+  const handleOwnerButtonClick = () => {
+    if (ownerAuth.authenticated) {
+      clearOwnerToken();
+      setOwnerAuth((prev) => ({...prev, authenticated: false}));
+      setShareToast('Locked site to Read-Only Visitor Mode.');
+      window.setTimeout(() => setShareToast(null), 2600);
+    } else {
+      setShowOwnerModal(true);
+    }
+  };
+
   const mapsApiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY ?? '';
 
   return (
@@ -189,9 +240,9 @@ export default function App() {
           </div>
         )}
 
-        {/* Top Bar Contract: 3 zones (Wordmark — 4 single-line links — 1 primary CTA) */}
+        {/* Top Bar Contract: Wordmark — single-line nav links — Owner lock + primary CTA */}
         <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/90 backdrop-blur-md">
-          <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 h-14 md:h-16 flex items-center justify-between gap-8">
+          <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 h-14 md:h-16 flex items-center justify-between gap-4">
             <button
               type="button"
               onClick={() => setActiveTab('dashboard')}
@@ -210,6 +261,7 @@ export default function App() {
                   {id: 'live', label: 'Live Ride'},
                   {id: 'events', label: 'Events'},
                   {id: 'leaderboard', label: 'Leaderboard'},
+                  {id: 'team', label: 'Team Hub'},
                 ] as const
               ).map((item) => (
                 <button
@@ -227,11 +279,40 @@ export default function App() {
               ))}
             </nav>
 
-            <div className="flex items-center shrink-0">
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleOwnerButtonClick}
+                title={
+                  ownerAuth.authenticated
+                    ? 'Owner unlocked — click to lock editing'
+                    : 'Only site owner can edit — click to unlock'
+                }
+                className={`min-h-[38px] rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                  ownerAuth.authenticated
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                {ownerAuth.authenticated ? (
+                  <>
+                    <Unlock className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Owner</span>
+                  </>
+                ) : (
+                  <>
+                    <Lock className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">
+                      {ownerAuth.mode === 'unclaimed' ? 'Claim Owner' : 'Owner Lock'}
+                    </span>
+                  </>
+                )}
+              </button>
+
               <button
                 type="button"
                 onClick={() => handleStartRide()}
-                className="min-h-[38px] rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+                className="min-h-[38px] rounded-lg bg-slate-900 px-3.5 sm:px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
               >
                 Start Ride
               </button>
@@ -261,6 +342,7 @@ export default function App() {
                   routes={routes}
                   events={events}
                   topRiders={riders}
+                  linkedTeammatesCount={teammates.length}
                   onStartRide={handleStartRide}
                   onOpenEvent={(ev) => setSelectedEvent(ev)}
                   onNavigateTab={setActiveTab}
@@ -276,6 +358,7 @@ export default function App() {
                   onRouteCreated={handleRouteCreated}
                   onEventSaved={handleEventSaved}
                   onShareRoute={(r) => void handleShareRoute(r)}
+                  onRequireOwnerAuth={() => setShowOwnerModal(true)}
                 />
               )}
 
@@ -287,6 +370,7 @@ export default function App() {
                     setEvents((prev) => [ev, ...prev.filter((p) => p.id !== ev.id)]);
                     void loadAllData();
                   }}
+                  onRequireOwnerAuth={() => setShowOwnerModal(true)}
                 />
               )}
 
@@ -294,6 +378,19 @@ export default function App() {
                 <LeaderboardView
                   riders={riders}
                   onRiderAdded={handleRiderAdded}
+                  onRequireOwnerAuth={() => setShowOwnerModal(true)}
+                />
+              )}
+
+              {activeTab === 'team' && (
+                <TeamHubView
+                  ownerProfile={ownerProfile}
+                  summary={summary}
+                  teammates={teammates}
+                  ownerAuth={ownerAuth}
+                  onRequireOwnerAuth={() => setShowOwnerModal(true)}
+                  onProfileUpdated={(updated) => setOwnerProfile(updated)}
+                  onTeammatesChanged={(next) => setTeammates(next)}
                 />
               )}
             </>
@@ -304,26 +401,27 @@ export default function App() {
         <footer className="hidden md:block border-t border-slate-200 bg-white mt-12">
           <div className="mx-auto max-w-7xl px-6 lg:px-8 py-6 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500">
             <span>
-              Bay Peloton · Saturday Morning Bay Area Cycling Club · 100 Riders
+              {ownerProfile?.ownerName ?? 'Bay Peloton'} · {ownerProfile?.groupName ?? 'Saturday Morning Bay Area Cycling Club'}
             </span>
             <span>
-              Structured Trip JSON + IndexedDB Offline Cache · Maps &amp; Elevation via Google Maps Platform
+              Owner-Locked Trip JSON + IndexedDB Offline Cache · Federated <code className="font-mono">/api/team/feed</code>
             </span>
           </div>
         </footer>
 
-        {/* Mobile Thumb-Zone Bottom Tab Bar (<= 15% viewport height) */}
+        {/* Mobile Thumb-Zone Bottom Tab Bar */}
         <nav
           aria-label="Mobile navigation"
           className="md:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-slate-200 bg-white/95 backdrop-blur-md pb-safe"
         >
-          <div className="grid grid-cols-4 h-16 items-center">
+          <div className="grid grid-cols-5 h-16 items-center">
             {(
               [
                 {id: 'dashboard', label: 'Club', icon: Activity},
-                {id: 'live', label: 'Live Ride', icon: Compass},
+                {id: 'live', label: 'Ride', icon: Compass},
                 {id: 'events', label: 'Events', icon: Calendar},
                 {id: 'leaderboard', label: 'Leaders', icon: Trophy},
+                {id: 'team', label: 'Team', icon: Users},
               ] as const
             ).map((tab) => {
               const Icon = tab.icon;
@@ -353,10 +451,24 @@ export default function App() {
             event={selectedEvent}
             onClose={() => setSelectedEvent(null)}
             onEventUpdated={handleEventUpdated}
+            onRequireOwnerAuth={() => setShowOwnerModal(true)}
           />
         )}
 
-        {/* Share Toast */}
+        {/* Owner Passcode Claim / Unlock Modal */}
+        {showOwnerModal && (
+          <OwnerAuthModal
+            status={ownerAuth}
+            onClose={() => setShowOwnerModal(false)}
+            onAuthenticated={(next) => {
+              setOwnerAuth(next);
+              setShareToast('Owner editing unlocked for this browser session.');
+              window.setTimeout(() => setShareToast(null), 2800);
+            }}
+          />
+        )}
+
+        {/* Toast */}
         {shareToast && (
           <div className="fixed top-20 right-4 z-50 rounded-lg bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white shadow-lg">
             {shareToast}

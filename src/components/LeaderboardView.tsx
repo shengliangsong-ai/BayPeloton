@@ -1,15 +1,21 @@
 import {Search, Trophy, UserPlus, X} from 'lucide-react';
 import {useMemo, useState} from 'react';
+import {OwnerAuthRequiredError, ownerFetch} from '../services/ownerSession';
 import type {PaceGroup, RiderMember} from '../types/cycling';
 
 interface LeaderboardViewProps {
   riders: RiderMember[];
   onRiderAdded: (rider: RiderMember) => void;
+  onRequireOwnerAuth: () => void;
 }
 
 type SortKey = 'distance' | 'elevation' | 'rides' | 'speed';
 
-export function LeaderboardView({riders, onRiderAdded}: LeaderboardViewProps) {
+export function LeaderboardView({
+  riders,
+  onRiderAdded,
+  onRequireOwnerAuth,
+}: LeaderboardViewProps) {
   const [query, setQuery] = useState('');
   const [groupFilter, setGroupFilter] = useState<'all' | 'A-Peloton' | 'B-Tempo' | 'C-Social'>('all');
   const [sortBy, setSortBy] = useState<SortKey>('distance');
@@ -49,7 +55,7 @@ export function LeaderboardView({riders, onRiderAdded}: LeaderboardViewProps) {
     setAddError(null);
     setSubmitting(true);
     try {
-      const res = await fetch('/api/riders', {
+      const res = await ownerFetch('/api/riders', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
@@ -68,7 +74,12 @@ export function LeaderboardView({riders, onRiderAdded}: LeaderboardViewProps) {
       setNewName('');
       setShowAddModal(false);
     } catch (err) {
-      setAddError(err instanceof Error ? err.message : 'Unable to add rider.');
+      if (err instanceof OwnerAuthRequiredError) {
+        setShowAddModal(false);
+        onRequireOwnerAuth();
+      } else {
+        setAddError(err instanceof Error ? err.message : 'Unable to add rider.');
+      }
     } finally {
       setSubmitting(false);
     }

@@ -18,9 +18,10 @@ interface DashboardViewProps {
   routes: CyclingRoute[];
   events: RideEvent[];
   topRiders: RiderMember[];
+  linkedTeammatesCount?: number;
   onStartRide: (routeId?: string) => void;
   onOpenEvent: (event: RideEvent) => void;
-  onNavigateTab: (tab: 'dashboard' | 'live' | 'events' | 'leaderboard') => void;
+  onNavigateTab: (tab: 'dashboard' | 'live' | 'events' | 'leaderboard' | 'team') => void;
   onShareRoute: (route: CyclingRoute) => void;
 }
 
@@ -29,6 +30,7 @@ export function DashboardView({
   routes,
   events,
   topRiders,
+  linkedTeammatesCount = 0,
   onStartRide,
   onOpenEvent,
   onNavigateTab,
@@ -81,6 +83,15 @@ export function DashboardView({
               </button>
 
               <PWAInstallButton />
+
+              <button
+                type="button"
+                onClick={() => onNavigateTab('team')}
+                className="inline-flex items-center gap-2 rounded-lg border border-white/30 bg-white/10 backdrop-blur-sm px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/20 transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
+              >
+                <Users className="w-4 h-4 text-amber-400" />
+                Team Apps ({linkedTeammatesCount + 1})
+              </button>
             </div>
           </div>
         </div>

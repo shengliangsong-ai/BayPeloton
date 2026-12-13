@@ -11,11 +11,13 @@ import {useMemo, useRef, useState} from 'react';
 import type {RideEvent} from '../types/cycling';
 import {downloadEventJson, formatDuration} from '../services/geoUtils';
 import {idbCache} from '../services/indexedDb';
+import {OwnerAuthRequiredError, ownerFetch} from '../services/ownerSession';
 
 interface EventsArchiveViewProps {
   events: RideEvent[];
   onOpenEvent: (event: RideEvent) => void;
   onEventImported: (event: RideEvent) => void;
+  onRequireOwnerAuth: () => void;
 }
 
 const REGIONS = ['all', 'Marin', 'Peninsula', 'East Bay', 'San Francisco'] as const;
@@ -24,6 +26,7 @@ export function EventsArchiveView({
   events,
   onOpenEvent,
   onEventImported,
+  onRequireOwnerAuth,
 }: EventsArchiveViewProps) {
   const [query, setQuery] = useState('');
   const [regionFilter, setRegionFilter] = useState<string>('all');
@@ -56,7 +59,7 @@ export function EventsArchiveView({
     try {
       const text = await file.text();
       const parsed = JSON.parse(text) as Partial<RideEvent>;
-      const res = await fetch('/api/events/import', {
+      const res = await ownerFetch('/api/events/import', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify(parsed),
@@ -70,9 +73,13 @@ export function EventsArchiveView({
       onEventImported(imported);
       setImportStatus(`Imported trip JSON: ${imported.title}`);
     } catch (err) {
-      setImportStatus(
-        err instanceof Error ? err.message : 'Invalid JSON trip file.'
-      );
+      if (err instanceof OwnerAuthRequiredError) {
+        onRequireOwnerAuth();
+      } else {
+        setImportStatus(
+          err instanceof Error ? err.message : 'Invalid JSON trip file.'
+        );
+      }
     } finally {
       if (fileInputRef.current) fileInputRef.current.value = '';
     }

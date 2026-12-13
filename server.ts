@@ -9,13 +9,29 @@ import {
   buildSeedRiders,
   buildSeedRoutes,
 } from './server/seedData.ts';
+import {
+  assertSafeFederationTarget,
+  claimOwnerPasscode,
+  createOwnerGuard,
+  extractBearerToken,
+  getOwnerAuthMode,
+  issueOwnerToken,
+  normalizePublicWebUrl,
+  verifyOwnerPasscode,
+  verifyOwnerToken,
+} from './server/security.ts';
 import type {
   BayAreaRegion,
   ClubSummary,
   CyclingRoute,
+  OwnerAuthStatus,
+  OwnerProfile,
   PaceGroup,
   RideEvent,
   RiderMember,
+  TeamFeedPayload,
+  TeammateEventPreview,
+  TeammateNode,
 } from './src/types/cycling.ts';
 
 dotenv.config();
@@ -27,6 +43,9 @@ const DATA_DIR = path.resolve(__dirname, 'data');
 const EVENTS_DIR = path.resolve(DATA_DIR, 'events');
 const ROUTES_DIR = path.resolve(DATA_DIR, 'routes');
 const RIDERS_FILE = path.resolve(DATA_DIR, 'riders.json');
+const OWNER_AUTH_FILE = path.resolve(DATA_DIR, 'owner-auth.json');
+const OWNER_PROFILE_FILE = path.resolve(DATA_DIR, 'owner-profile.json');
+const TEAMMATES_FILE = path.resolve(DATA_DIR, 'teammates.json');
 
 const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]{1,100}$/;
 
@@ -117,6 +136,28 @@ function ensureSeededStorage() {
       }
     }
   }
+  if (!fs.existsSync(OWNER_PROFILE_FILE)) {
+    const defaultProfile: OwnerProfile = {
+      siteTitle: 'Bay Peloton — Personal Rider Node',
+      ownerName: 'Bay Area Saturday Rider',
+      city: 'San Francisco',
+      paceGroup: 'B-Tempo (15-17 mph)',
+      bike: 'Road / Endurance Bike',
+      publicAppUrl: process.env.APP_URL?.trim() || '',
+      groupName: 'Bay Area Saturday Peloton',
+      bio: 'Saturday morning 25–30 mi Bay Area rides with GPS elevation logs and YouTube video recaps.',
+      updatedAt: new Date().toISOString(),
+    };
+    fs.writeFileSync(
+      OWNER_PROFILE_FILE,
+      JSON.stringify(defaultProfile, null, 2),
+      'utf8'
+    );
+  }
+
+  if (!fs.existsSync(TEAMMATES_FILE)) {
+    fs.writeFileSync(TEAMMATES_FILE, JSON.stringify([], null, 2), 'utf8');
+  }
 }
 
 function readAllRoutes(): CyclingRoute[] {
@@ -155,14 +196,351 @@ function writeRiders(riders: RiderMember[]) {
   fs.writeFileSync(RIDERS_FILE, JSON.stringify(riders, null, 2), 'utf8');
 }
 
+function readOwnerProfile(): OwnerProfile {
+  return JSON.parse(fs.readFileSync(OWNER_PROFILE_FILE, 'utf8')) as OwnerProfile;
+}
+
+function writeOwnerProfile(profile: OwnerProfile) {
+  fs.writeFileSync(OWNER_PROFILE_FILE, JSON.stringify(profile, null, 2), 'utf8');
+}
+
+function readTeammates(): TeammateNode[] {
+  return JSON.parse(fs.readFileSync(TEAMMATES_FILE, 'utf8')) as TeammateNode[];
+}
+
+function writeTeammates(teammates: TeammateNode[]) {
+  fs.writeFileSync(TEAMMATES_FILE, JSON.stringify(teammates, null, 2), 'utf8');
+}
+
 async function startServer() {
   ensureSeededStorage();
 
   const app = express();
   app.use(express.json({limit: '4mb'}));
+  const requireOwner = createOwnerGuard();
 
   app.get('/api/health', (_req, res) => {
     res.json({ok: true, storage: 'structured-json'});
+  });
+
+  // Owner authentication & first-run claim endpoints
+  app.get('/api/owner/status', (req, res) => {
+    const mode = getOwnerAuthMode(OWNER_AUTH_FILE);
+    const token = extractBearerToken(req);
+    const status: OwnerAuthStatus = {
+      mode,
+      authenticated: verifyOwnerToken(token),
+    };
+    res.json(status);
+  });
+
+  app.post('/api/owner/claim', (req, res) => {
+    const passcode = String((req.body as {passcode?: string})?.passcode ?? '');
+    const result = claimOwnerPasscode(passcode, OWNER_AUTH_FILE);
+    if (!result.ok) {
+      res.status(400).json({error: result.error});
+      return;
+    }
+    const {token} = issueOwnerToken();
+    res.status(201).json({
+      token,
+      mode: 'claimed',
+      authenticated: true,
+    });
+  });
+
+  app.post('/api/owner/login', (req, res) => {
+    const mode = getOwnerAuthMode(OWNER_AUTH_FILE);
+    if (mode === 'unclaimed') {
+      res.status(400).json({
+        error: 'No owner passcode has been set yet. Claim owner access first.',
+      });
+      return;
+    }
+    const passcode = String((req.body as {passcode?: string})?.passcode ?? '');
+    if (!verifyOwnerPasscode(passcode, OWNER_AUTH_FILE)) {
+      res.status(401).json({error: 'Incorrect owner passcode.'});
+      return;
+    }
+    const {token} = issueOwnerToken();
+    res.json({
+      token,
+      mode,
+      authenticated: true,
+    });
+  });
+
+  // Public owner profile & federated team feed
+  app.get('/api/owner/profile', (_req, res) => {
+    res.json(readOwnerProfile());
+  });
+
+  app.patch('/api/owner/profile', requireOwner, (req, res) => {
+    const current = readOwnerProfile();
+    const body = req.body as Partial<OwnerProfile>;
+    let publicAppUrl = current.publicAppUrl;
+    if (typeof body.publicAppUrl === 'string') {
+      const trimmed = body.publicAppUrl.trim();
+      if (!trimmed) {
+        publicAppUrl = '';
+      } else {
+        const normalized = normalizePublicWebUrl(trimmed);
+        if (!normalized) {
+          res.status(400).json({
+            error: 'Public App URL must be a valid public https:// or http:// URL.',
+          });
+          return;
+        }
+        publicAppUrl = normalized;
+      }
+    }
+
+    const updated: OwnerProfile = {
+      siteTitle: String(body.siteTitle ?? current.siteTitle).trim().slice(0, 100) || current.siteTitle,
+      ownerName: String(body.ownerName ?? current.ownerName).trim().slice(0, 80) || current.ownerName,
+      city: String(body.city ?? current.city).trim().slice(0, 60) || current.city,
+      paceGroup: (body.paceGroup ?? current.paceGroup) as PaceGroup,
+      bike: String(body.bike ?? current.bike).trim().slice(0, 80) || current.bike,
+      publicAppUrl,
+      groupName: String(body.groupName ?? current.groupName).trim().slice(0, 80) || current.groupName,
+      bio: String(body.bio ?? current.bio).trim().slice(0, 280),
+      updatedAt: new Date().toISOString(),
+    };
+    writeOwnerProfile(updated);
+    res.json(updated);
+  });
+
+  app.get('/api/team/feed', (_req, res) => {
+    const owner = readOwnerProfile();
+    const riders = readAllRiders();
+    const events = readAllEvents().filter((e) => e.status === 'completed');
+
+    const totalDistanceMi = Number(
+      events.reduce((acc, e) => acc + e.distanceMi, 0).toFixed(1)
+    );
+    const totalElevationFt = Math.round(
+      events.reduce((acc, e) => acc + e.elevationGainFt, 0)
+    );
+
+    const recentEvents: TeammateEventPreview[] = events.slice(0, 12).map((e) => ({
+      id: e.id,
+      title: e.title,
+      date: e.date,
+      region: e.region,
+      distanceMi: e.distanceMi,
+      elevationGainFt: e.elevationGainFt,
+      youtubeUrl: e.youtubeUrl,
+    }));
+
+    const payload: TeamFeedPayload = {
+      schema: 'bay-peloton-feed-v1',
+      owner,
+      summary: {
+        totalDistanceMi,
+        totalElevationFt,
+        totalCompletedEvents: events.length,
+        totalRiders: riders.length,
+      },
+      recentEvents,
+      generatedAt: new Date().toISOString(),
+    };
+
+    res.json(payload);
+  });
+
+  // Teammate website links directory
+  app.get('/api/teammates', (_req, res) => {
+    res.json(readTeammates());
+  });
+
+  app.post('/api/teammates', requireOwner, (req, res) => {
+    const body = req.body as Partial<TeammateNode>;
+    const riderName = String(body.riderName ?? '').trim().slice(0, 80);
+    const rawUrl = String(body.appUrl ?? '').trim();
+    const normalizedUrl = normalizePublicWebUrl(rawUrl);
+
+    if (!riderName || riderName.length < 2) {
+      res.status(400).json({error: 'Teammate name must be at least 2 characters.'});
+      return;
+    }
+    if (!normalizedUrl) {
+      res.status(400).json({
+        error: 'Please enter a valid public https:// website URL for this teammate.',
+      });
+      return;
+    }
+
+    const teammates = readTeammates();
+    if (teammates.some((t) => t.appUrl.toLowerCase() === normalizedUrl.toLowerCase())) {
+      res.status(409).json({error: 'This teammate website URL is already linked.'});
+      return;
+    }
+
+    const slug = riderName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 40);
+    const id = `mate-${slug || 'rider'}-${Date.now().toString().slice(-4)}`;
+
+    const created: TeammateNode = {
+      id,
+      riderName,
+      siteTitle: String(body.siteTitle ?? `${riderName}'s Bay Peloton`).trim().slice(0, 100),
+      appUrl: normalizedUrl,
+      city: String(body.city ?? 'San Francisco').trim().slice(0, 60),
+      paceGroup: (body.paceGroup ?? 'B-Tempo (15-17 mph)') as PaceGroup,
+      bike: String(body.bike ?? 'Road Bike').trim().slice(0, 80),
+      notes: body.notes ? String(body.notes).trim().slice(0, 200) : undefined,
+      addedAt: new Date().toISOString(),
+      syncStatus: 'pending',
+    };
+
+    teammates.unshift(created);
+    writeTeammates(teammates);
+    res.status(201).json(created);
+  });
+
+  app.post('/api/teammates/import', requireOwner, (req, res) => {
+    const list = (req.body as {teammates?: unknown})?.teammates;
+    if (!Array.isArray(list)) {
+      res.status(400).json({error: 'Payload must contain a teammates array.'});
+      return;
+    }
+    const existing = readTeammates();
+    const existingUrls = new Set(existing.map((t) => t.appUrl.toLowerCase()));
+    let addedCount = 0;
+
+    for (const raw of list.slice(0, 120)) {
+      if (!raw || typeof raw !== 'object') continue;
+      const item = raw as Partial<TeammateNode>;
+      const riderName = String(item.riderName ?? '').trim().slice(0, 80);
+      const normalizedUrl = normalizePublicWebUrl(String(item.appUrl ?? ''));
+      if (!riderName || !normalizedUrl || existingUrls.has(normalizedUrl.toLowerCase())) {
+        continue;
+      }
+      existingUrls.add(normalizedUrl.toLowerCase());
+      existing.push({
+        id: `mate-${Date.now().toString().slice(-5)}-${addedCount}`,
+        riderName,
+        siteTitle: String(item.siteTitle ?? `${riderName}'s Bay Peloton`).slice(0, 100),
+        appUrl: normalizedUrl,
+        city: String(item.city ?? 'Bay Area').slice(0, 60),
+        paceGroup: (item.paceGroup ?? 'B-Tempo (15-17 mph)') as PaceGroup,
+        bike: String(item.bike ?? 'Road Bike').slice(0, 80),
+        notes: item.notes ? String(item.notes).slice(0, 200) : undefined,
+        addedAt: new Date().toISOString(),
+        syncStatus: 'pending',
+      });
+      addedCount += 1;
+    }
+
+    writeTeammates(existing);
+    res.status(201).json({addedCount, teammates: existing});
+  });
+
+  app.delete('/api/teammates/:id', requireOwner, (req, res) => {
+    const id = req.params.id;
+    if (!isSafeId(id)) {
+      res.status(400).json({error: 'Invalid teammate ID'});
+      return;
+    }
+    const current = readTeammates();
+    const next = current.filter((t) => t.id !== id);
+    if (next.length === current.length) {
+      res.status(404).json({error: 'Teammate link not found'});
+      return;
+    }
+    writeTeammates(next);
+    res.json({ok: true});
+  });
+
+  app.post('/api/teammates/:id/sync', requireOwner, async (req, res) => {
+    const id = req.params.id;
+    if (!isSafeId(id)) {
+      res.status(400).json({error: 'Invalid teammate ID'});
+      return;
+    }
+    const teammates = readTeammates();
+    const idx = teammates.findIndex((t) => t.id === id);
+    if (idx === -1) {
+      res.status(404).json({error: 'Teammate link not found'});
+      return;
+    }
+
+    const mate = teammates[idx];
+    try {
+      const targetBase = await assertSafeFederationTarget(mate.appUrl);
+      const feedUrl = new URL('/api/team/feed', targetBase.origin);
+      const upstream = await fetch(feedUrl.toString(), {
+        method: 'GET',
+        headers: {Accept: 'application/json'},
+        redirect: 'manual',
+        signal: AbortSignal.timeout(6000),
+      });
+
+      if (!upstream.ok) {
+        throw new Error(`Teammate site responded with HTTP ${upstream.status}`);
+      }
+
+      const data = (await upstream.json()) as Partial<TeamFeedPayload>;
+      if (data.schema !== 'bay-peloton-feed-v1' || !data.summary) {
+        throw new Error('Site did not return a compatible Bay Peloton team feed.');
+      }
+
+      const safeEvents: TeammateEventPreview[] = Array.isArray(data.recentEvents)
+        ? data.recentEvents.slice(0, 8).map((ev, eIdx) => ({
+            id: String(ev.id ?? `ev-${eIdx}`).slice(0, 80),
+            title: String(ev.title ?? 'Saturday Ride').slice(0, 120),
+            date: String(ev.date ?? '').slice(0, 10),
+            region: (ev.region ?? 'Marin') as BayAreaRegion,
+            distanceMi: Number(ev.distanceMi ?? 0),
+            elevationGainFt: Math.round(Number(ev.elevationGainFt ?? 0)),
+            youtubeUrl:
+              ev.youtubeUrl && isValidYouTubeUrl(ev.youtubeUrl)
+                ? ev.youtubeUrl
+                : undefined,
+          }))
+        : [];
+
+      const updated: TeammateNode = {
+        ...mate,
+        siteTitle: data.owner?.siteTitle
+          ? String(data.owner.siteTitle).slice(0, 100)
+          : mate.siteTitle,
+        riderName: data.owner?.ownerName
+          ? String(data.owner.ownerName).slice(0, 80)
+          : mate.riderName,
+        city: data.owner?.city ? String(data.owner.city).slice(0, 60) : mate.city,
+        paceGroup: (data.owner?.paceGroup ?? mate.paceGroup) as PaceGroup,
+        bike: data.owner?.bike ? String(data.owner.bike).slice(0, 80) : mate.bike,
+        lastSyncedAt: new Date().toISOString(),
+        syncStatus: 'synced',
+        syncError: undefined,
+        stats: {
+          totalDistanceMi: Number(data.summary.totalDistanceMi ?? 0),
+          totalElevationFt: Math.round(Number(data.summary.totalElevationFt ?? 0)),
+          totalCompletedEvents: Math.round(Number(data.summary.totalCompletedEvents ?? 0)),
+        },
+        recentEvents: safeEvents,
+      };
+
+      teammates[idx] = updated;
+      writeTeammates(teammates);
+      res.json(updated);
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Unable to reach teammate site feed.';
+      const failed: TeammateNode = {
+        ...mate,
+        lastSyncedAt: new Date().toISOString(),
+        syncStatus: 'unreachable',
+        syncError: msg,
+      };
+      teammates[idx] = failed;
+      writeTeammates(teammates);
+      res.status(200).json(failed);
+    }
   });
 
   app.get('/api/summary', (_req, res) => {
@@ -250,7 +628,7 @@ async function startServer() {
     res.json(riders);
   });
 
-  app.post('/api/riders', (req, res) => {
+  app.post('/api/riders', requireOwner, (req, res) => {
     const body = req.body as Partial<RiderMember>;
     const name = String(body.name ?? '').trim().slice(0, 80);
     const city = String(body.city ?? 'San Francisco').trim().slice(0, 60);
@@ -307,7 +685,7 @@ async function startServer() {
     res.json(JSON.parse(fs.readFileSync(target, 'utf8')));
   });
 
-  app.post('/api/routes', (req, res) => {
+  app.post('/api/routes', requireOwner, (req, res) => {
     const body = req.body as Partial<CyclingRoute>;
     const name = String(body.name ?? '').trim().slice(0, 100);
     if (!name || !Array.isArray(body.path) || body.path.length < 2) {
@@ -412,7 +790,7 @@ async function startServer() {
     res.send(data);
   });
 
-  app.post('/api/events', (req, res) => {
+  app.post('/api/events', requireOwner, (req, res) => {
     const body = req.body as Partial<RideEvent>;
     const title = String(body.title ?? '').trim().slice(0, 120);
     const date = String(body.date ?? new Date().toISOString().slice(0, 10)).slice(
@@ -524,7 +902,7 @@ async function startServer() {
     res.status(201).json(event);
   });
 
-  app.post('/api/events/import', (req, res) => {
+  app.post('/api/events/import', requireOwner, (req, res) => {
     const raw = req.body as Partial<RideEvent>;
     if (!raw || !raw.title || !raw.date) {
       res.status(400).json({error: 'Imported JSON must include title and date.'});
@@ -576,7 +954,7 @@ async function startServer() {
     res.status(201).json(importedEvent);
   });
 
-  app.patch('/api/events/:id/video', (req, res) => {
+  app.patch('/api/events/:id/video', requireOwner, (req, res) => {
     const id = req.params.id;
     if (!isSafeId(id)) {
       res.status(400).json({error: 'Invalid event ID'});

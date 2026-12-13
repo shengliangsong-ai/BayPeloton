@@ -29,6 +29,7 @@ import {
   metersToFeet,
 } from '../services/geoUtils';
 import {idbCache} from '../services/indexedDb';
+import {OwnerAuthRequiredError, ownerFetch} from '../services/ownerSession';
 import {BayAreaMap, useGoogleRouteBuilder} from './BayAreaMap';
 import {ElevationProfileChart} from './ElevationProfileChart';
 
@@ -39,6 +40,7 @@ interface LiveRideTrackerProps {
   onRouteCreated: (route: CyclingRoute) => void;
   onEventSaved: (event: RideEvent) => void;
   onShareRoute: (route: CyclingRoute) => void;
+  onRequireOwnerAuth: () => void;
 }
 
 export function LiveRideTracker({
@@ -48,6 +50,7 @@ export function LiveRideTracker({
   onRouteCreated,
   onEventSaved,
   onShareRoute,
+  onRequireOwnerAuth,
 }: LiveRideTrackerProps) {
   const [mode, setMode] = useState<'track' | 'create-route'>('track');
   const [selectedRouteId, setSelectedRouteId] = useState<string>(
@@ -346,7 +349,7 @@ export function LiveRideTracker({
         Math.round(elapsedSec / 60) || activeRoute?.estimatedDurationMin || 155
       );
 
-      const res = await fetch('/api/events', {
+      const res = await ownerFetch('/api/events', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
@@ -370,7 +373,8 @@ export function LiveRideTracker({
       });
 
       if (!res.ok) {
-        throw new Error('Failed to save ride event JSON.');
+        const body = (await res.json()) as {error?: string};
+        throw new Error(body.error ?? 'Failed to save ride event JSON.');
       }
 
       const saved = (await res.json()) as RideEvent;
@@ -380,7 +384,11 @@ export function LiveRideTracker({
       setShowFinishDialog(false);
       onEventSaved(saved);
     } catch (err) {
-      setGpsError(err instanceof Error ? err.message : 'Unable to save ride.');
+      if (err instanceof OwnerAuthRequiredError) {
+        onRequireOwnerAuth();
+      } else {
+        setGpsError(err instanceof Error ? err.message : 'Unable to save ride.');
+      }
     } finally {
       setSavingTrip(false);
     }
@@ -404,7 +412,7 @@ export function LiveRideTracker({
     if (!builtPreview || !newRouteName.trim()) return;
     setSavingRoute(true);
     try {
-      const res = await fetch('/api/routes', {
+      const res = await ownerFetch('/api/routes', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
@@ -434,7 +442,10 @@ export function LiveRideTracker({
           createdBy: tripRiderName,
         }),
       });
-      if (!res.ok) throw new Error('Failed to save route');
+      if (!res.ok) {
+        const body = (await res.json()) as {error?: string};
+        throw new Error(body.error ?? 'Failed to save route');
+      }
       const created = (await res.json()) as CyclingRoute;
       await idbCache.saveRoute(created);
       onRouteCreated(created);
@@ -443,7 +454,11 @@ export function LiveRideTracker({
       setNewRouteName('');
       setMode('track');
     } catch (err) {
-      setGpsError(err instanceof Error ? err.message : 'Could not save route.');
+      if (err instanceof OwnerAuthRequiredError) {
+        onRequireOwnerAuth();
+      } else {
+        setGpsError(err instanceof Error ? err.message : 'Could not save route.');
+      }
     } finally {
       setSavingRoute(false);
     }

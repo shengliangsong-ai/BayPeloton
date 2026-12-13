@@ -12,9 +12,12 @@ import type {RideEvent} from '../types/cycling';
 import {downloadEventJson, formatDuration} from '../services/geoUtils';
 import {idbCache} from '../services/indexedDb';
 import {generateEventRecapVideo} from '../services/videoGenerator';
+import {OwnerAuthRequiredError, ownerFetch} from '../services/ownerSession';
 import {
   getYouTubeAccessToken,
+  getYouTubeUserInfo,
   signInForYouTube,
+  signOutYouTube,
   uploadVideoToYouTube,
 } from '../services/youtubeAuth';
 import {BayAreaMap} from './BayAreaMap';
@@ -24,12 +27,14 @@ interface EventDetailModalProps {
   event: RideEvent;
   onClose: () => void;
   onEventUpdated: (updated: RideEvent) => void;
+  onRequireOwnerAuth: () => void;
 }
 
 export function EventDetailModal({
   event,
   onClose,
   onEventUpdated,
+  onRequireOwnerAuth,
 }: EventDetailModalProps) {
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [videoBlob, setVideoBlob] = useState<Blob | null>(null);
@@ -138,8 +143,20 @@ export function EventDetailModal({
         onProgress: setYtUploadProgress,
       });
 
-      await persistYouTubeUrl(uploaded.youtubeUrl, uploaded.title);
-      setStatusMessage(`Uploaded to YouTube: ${uploaded.youtubeUrl}`);
+      try {
+        await persistYouTubeUrl(uploaded.youtubeUrl, uploaded.title);
+        setStatusMessage(`Uploaded to YouTube: ${uploaded.youtubeUrl}`);
+      } catch (persistErr) {
+        if (persistErr instanceof OwnerAuthRequiredError) {
+          setManualUrlInput(uploaded.youtubeUrl);
+          setStatusMessage(
+            `Uploaded to your YouTube (${uploaded.youtubeUrl}). Unlock Owner Access to save this link onto this website.`
+          );
+          onRequireOwnerAuth();
+        } else {
+          throw persistErr;
+        }
+      }
     } catch (err) {
       setErrorMessage(
         err instanceof Error ? err.message : 'YouTube upload failed.'
@@ -150,7 +167,7 @@ export function EventDetailModal({
   };
 
   const persistYouTubeUrl = async (url: string, title?: string) => {
-    const res = await fetch(`/api/events/${encodeURIComponent(event.id)}/video`, {
+    const res = await ownerFetch(`/api/events/${encodeURIComponent(event.id)}/video`, {
       method: 'PATCH',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({
@@ -182,7 +199,11 @@ export function EventDetailModal({
       await persistYouTubeUrl(trimmed);
       setStatusMessage('YouTube link saved to trip JSON.');
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Invalid YouTube URL.');
+      if (err instanceof OwnerAuthRequiredError) {
+        onRequireOwnerAuth();
+      } else {
+        setErrorMessage(err instanceof Error ? err.message : 'Invalid YouTube URL.');
+      }
     }
   };
 
@@ -193,7 +214,11 @@ export function EventDetailModal({
       setPendingOverwriteUrl(null);
       setStatusMessage('YouTube video link updated.');
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Failed to update YouTube link.');
+      if (err instanceof OwnerAuthRequiredError) {
+        onRequireOwnerAuth();
+      } else {
+        setErrorMessage(err instanceof Error ? err.message : 'Failed to update YouTube link.');
+      }
     }
   };
 
@@ -468,21 +493,37 @@ export function EventDetailModal({
                               />
                             </svg>
                           </div>
-                          <span>Sign in with Google &amp; Upload to YouTube</span>
+                          <span>Sign in with Your YouTube Account &amp; Upload</span>
                         </div>
                       </button>
                     ) : (
-                      <button
-                        type="button"
-                        disabled={isUploadingYt}
-                        onClick={() => void handleUploadToYouTube()}
-                        className="min-h-[40px] rounded-lg bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50 inline-flex items-center gap-2"
-                      >
-                        <Upload className="w-4 h-4" />
-                        {isUploadingYt
-                          ? `Uploading (${ytUploadProgress}%)...`
-                          : 'Upload Video to YouTube'}
-                      </button>
+                      <div className="flex flex-wrap items-center gap-3">
+                        <button
+                          type="button"
+                          disabled={isUploadingYt}
+                          onClick={() => void handleUploadToYouTube()}
+                          className="min-h-[40px] rounded-lg bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50 inline-flex items-center gap-2"
+                        >
+                          <Upload className="w-4 h-4" />
+                          {isUploadingYt
+                            ? `Uploading (${ytUploadProgress}%)...`
+                            : 'Upload Video to My YouTube'}
+                        </button>
+                        <span className="text-[11px] text-slate-600">
+                          Account: <strong>{getYouTubeUserInfo()?.email ?? 'Connected'}</strong>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void signOutYouTube().then(() => {
+                              setStatusMessage('Disconnected YouTube account. Sign in to use another account.');
+                            });
+                          }}
+                          className="text-[11px] font-semibold text-slate-600 underline hover:text-slate-900"
+                        >
+                          Switch YouTube Account
+                        </button>
+                      </div>
                     )}
                   </div>
                 </div>

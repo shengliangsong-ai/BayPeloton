@@ -20,10 +20,13 @@ const provider = new GoogleAuthProvider();
 for (const scope of YOUTUBE_SCOPES) {
   provider.addScope(scope);
 }
+provider.setCustomParameters({prompt: 'select_account'});
 
 // Keep OAuth access token strictly in JS memory (never localStorage/sessionStorage)
 let isSigningIn = false;
 let cachedAccessToken: string | null = null;
+let cachedUserInfo: {email: string | null; displayName: string | null} | null =
+  null;
 
 export function initYouTubeAuth(
   onSignedIn?: (user: User, accessToken: string | null) => void,
@@ -31,6 +34,10 @@ export function initYouTubeAuth(
 ) {
   return onAuthStateChanged(auth, (user) => {
     if (user) {
+      cachedUserInfo = {
+        email: user.email,
+        displayName: user.displayName,
+      };
       if (cachedAccessToken) {
         onSignedIn?.(user, cachedAccessToken);
       } else if (!isSigningIn) {
@@ -39,6 +46,7 @@ export function initYouTubeAuth(
       }
     } else {
       cachedAccessToken = null;
+      cachedUserInfo = null;
       onSignedOut?.();
     }
   });
@@ -56,6 +64,10 @@ export async function signInForYouTube(): Promise<{
       throw new Error('Could not obtain a YouTube OAuth access token from Google.');
     }
     cachedAccessToken = credential.accessToken;
+    cachedUserInfo = {
+      email: result.user.email,
+      displayName: result.user.displayName,
+    };
     return {user: result.user, accessToken: cachedAccessToken};
   } finally {
     isSigningIn = false;
@@ -66,9 +78,17 @@ export function getYouTubeAccessToken(): string | null {
   return cachedAccessToken;
 }
 
+export function getYouTubeUserInfo(): {
+  email: string | null;
+  displayName: string | null;
+} | null {
+  return cachedUserInfo;
+}
+
 export async function signOutYouTube(): Promise<void> {
   await auth.signOut();
   cachedAccessToken = null;
+  cachedUserInfo = null;
 }
 
 export interface YouTubeUploadOptions {

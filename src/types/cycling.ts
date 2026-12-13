@@ -114,3 +114,64 @@ export interface ClubSummary {
     riders: number;
   }>;
 }
+
+export interface OwnerProfile {
+  siteTitle: string;
+  ownerName: string;
+  city: string;
+  paceGroup: PaceGroup;
+  bike: string;
+  publicAppUrl: string;
+  groupName: string;
+  bio: string;
+  updatedAt: string;
+}
+
+export interface TeammateEventPreview {
+  id: string;
+  title: string;
+  date: string;
+  region: BayAreaRegion;
+  distanceMi: number;
+  elevationGainFt: number;
+  youtubeUrl?: string;
+}
+
+export interface TeammateNode {
+  id: string;
+  riderName: string;
+  siteTitle: string;
+  appUrl: string;
+  city: string;
+  paceGroup: PaceGroup;
+  bike: string;
+  notes?: string;
+  addedAt: string;
+  lastSyncedAt?: string;
+  syncStatus?: 'pending' | 'synced' | 'unreachable';
+  syncError?: string;
+  stats?: {
+    totalDistanceMi: number;
+    totalElevationFt: number;
+    totalCompletedEvents: number;
+  };
+  recentEvents?: TeammateEventPreview[];
+}
+
+export interface TeamFeedPayload {
+  schema: 'bay-peloton-feed-v1';
+  owner: OwnerProfile;
+  summary: {
+    totalDistanceMi: number;
+    totalElevationFt: number;
+    totalCompletedEvents: number;
+    totalRiders: number;
+  };
+  recentEvents: TeammateEventPreview[];
+  generatedAt: string;
+}
+
+export interface OwnerAuthStatus {
+  mode: 'env' | 'claimed' | 'unclaimed';
+  authenticated: boolean;
+}
